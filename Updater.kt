@@ -96,10 +96,8 @@ object Updater {
 
     private fun showPrompt(activity: Activity, localVer: String, rel: ReleaseInfo) {
         val msg = StringBuilder()
-        msg.append("يتوفر إصدار جديد: ${rel.version} (الحالي: ${localVer})
-")
-        if (rel.notes.isNotEmpty()) msg.append("
-${rel.notes.take(300)}")
+        msg.append("يتوفر إصدار جديد: ${rel.version} (الحالي: ${localVer})\n")
+        if (rel.notes.isNotEmpty()) msg.append("\n${rel.notes.take(300)}")
         AlertDialog.Builder(activity)
             .setTitle("تحديث متاح للتطبيق")
             .setMessage(msg.toString())
