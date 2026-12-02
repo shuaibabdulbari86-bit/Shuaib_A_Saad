@@ -3,10 +3,6 @@ package com.example.locationlab
 import android.location.Location
 import android.os.SystemClock
 
-/**
- * الحالة المشتركة بين الخدمة (التي تكتبها) والواجهة (التي تقرؤها).
- * كل التعديلات والقراءات تتم على الخيط الرئيسي.
- */
 object Tracker {
     @Volatile var running = false
     var service: TrackingService? = null
@@ -14,10 +10,18 @@ object Tracker {
     var onChange: (() -> Unit)? = null
 
     val last = HashMap<String, Location>()
+    var filteredFix: BestFix? = null
     var satsVisible = 0
     var satsUsed = 0
     var satsDetail = ""
     var cn0 = 0f
+    var satsList: List<SatInfo> = emptyList()
+
+    var hasAccel = false
+    var isMoving = true
+    var motionLevel = 0f
+    var hasBaro = false
+    var baroDelta = 0f
 
     var ip: IpInfo? = null
     var ipError = false
@@ -34,10 +38,10 @@ object Tracker {
     var sessionStart = 0L
     var sessionDist = 0f
     var sessionPoints = 0
-    var sessionMaxMs = 0f        // أقصى سرعة بالمتر/ثانية
-    var sessionAscent = 0f       // إجمالي الصعود بالمتر
-    var skipped = 0              // قراءات مكررة تم تخطيها عند الثبات
-    var startElapsed = 0L        // لحساب زمن أول إشارة GPS
+    var sessionMaxMs = 0f
+    var sessionAscent = 0f
+    var skipped = 0
+    var startElapsed = 0L
     var firstGpsSec = -1
     var lastError = ""
 

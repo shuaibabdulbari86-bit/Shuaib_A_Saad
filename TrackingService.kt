@@ -11,6 +11,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
@@ -30,12 +34,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import kotlin.math.abs
 
-/**
- * خدمة أمامية (Foreground Service) من نوع location:
- * تبقى تعمل مع إغلاق الشاشة أو الخروج من التطبيق، وتعرض إشعارًا دائمًا فيه زر إيقاف.
- */
-class TrackingService : Service() {
+class TrackingService : Service(), SensorEventListener {
 
     companion object {
         const val ACTION_START = "com.example.locationlab.START"
@@ -47,10 +48,15 @@ class TrackingService : Service() {
 
     private lateinit var lm: LocationManager
     private lateinit var tm: TelephonyManager
+    private lateinit var sm: SensorManager
     private lateinit var db: Db
     private lateinit var prefs: SharedPreferences
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
+
+    private val kalman = KalmanFilter2D()
+    private val motion = MotionDetector()
+    private val baro = BaroTracker()
 
     private var started = false
     private var registeredMinTime = -1L
@@ -58,6 +64,7 @@ class TrackingService : Service() {
     private var lastIpAt = 0L
     private var ipLoading = false
     private var anchor: BestFix? = null
+    private var anchorIsGps = false
     private var lastInserted: BestFix? = null
     private var lastInsertAt = 0L
     private var altRef: Double? = null
@@ -67,6 +74,7 @@ class TrackingService : Service() {
         super.onCreate()
         lm = getSystemService(LOCATION_SERVICE) as LocationManager
         tm = getSystemService(TELEPHONY_SERVICE) as TelephonyManager
+        sm = getSystemService(SENSOR_SERVICE) as SensorManager
         db = Db.get(this)
         prefs = getSharedPreferences("lab", MODE_PRIVATE)
     }
@@ -86,8 +94,6 @@ class TrackingService : Service() {
         if (started) stopTracking(false)
         super.onDestroy()
     }
-
-    // ------------------------------------------------------------ تشغيل / إيقاف
 
     private fun intervalSec() = prefs.getInt("interval", 10).coerceAtLeast(5)
 
@@ -119,8 +125,16 @@ class TrackingService : Service() {
             fail("إذن الموقع الدقيق غير ممنوح.")
             return
         }
+        kalman.reset()
+        motion.reset()
+        baro.reset()
+
         Tracker.last.clear()
+        Tracker.filteredFix = null
         Tracker.satsVisible = 0; Tracker.satsUsed = 0; Tracker.satsDetail = ""; Tracker.cn0 = 0f
+        Tracker.satsList = emptyList()
+        Tracker.hasAccel = false; Tracker.isMoving = true; Tracker.motionLevel = 0f
+        Tracker.hasBaro = false; Tracker.baroDelta = 0f
         Tracker.session = db.nextSession()
         Tracker.sessionStart = System.currentTimeMillis()
         Tracker.sessionDist = 0f
@@ -134,6 +148,7 @@ class TrackingService : Service() {
         Tracker.firstGpsSec = -1
         Tracker.startElapsed = SystemClock.elapsedRealtime()
         anchor = null
+        anchorIsGps = false
         lastInserted = null
         lastInsertAt = 0L
         altRef = null
@@ -145,6 +160,7 @@ class TrackingService : Service() {
             return
         }
         lm.registerGnssStatusCallback(gnss, handler)
+        registerSensors()
 
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "locationlab:tracking").apply {
@@ -158,6 +174,17 @@ class TrackingService : Service() {
         prefs.edit().putBoolean("wasRunning", true).apply()
         handler.post(tick)
         Tracker.changed()
+    }
+
+    private fun registerSensors() {
+        try {
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+            sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
+                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        } catch (e: Exception) { }
     }
 
     private fun fail(msg: String) {
@@ -174,6 +201,7 @@ class TrackingService : Service() {
         handler.removeCallbacks(tick)
         try { lm.removeUpdates(listener) } catch (e: Exception) { }
         try { lm.unregisterGnssStatusCallback(gnss) } catch (e: Exception) { }
+        try { sm.unregisterListener(this) } catch (e: Exception) { }
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (e: Exception) { }
         wakeLock = null
         started = false
@@ -186,20 +214,43 @@ class TrackingService : Service() {
         Tracker.changed()
     }
 
-    /** تستدعيها الواجهة عند ظهورها أو اختفائها لتغيير معدل التحديث فورًا */
     fun refreshNow() {
         if (!started) return
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
 
-    // ------------------------------------------------------------ المصادر
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event == null) return
+        val now = SystemClock.elapsedRealtime()
+        when (event.sensor.type) {
+            Sensor.TYPE_ACCELEROMETER -> {
+                motion.onAccel(event.values[0], event.values[1], event.values[2], now)
+                Tracker.hasAccel = motion.hasData
+                Tracker.isMoving = motion.isMoving(now)
+                Tracker.motionLevel = motion.level
+            }
+            Sensor.TYPE_PRESSURE -> {
+                baro.onPressure(event.values[0])
+                Tracker.hasBaro = baro.available
+                Tracker.baroDelta = baro.delta()
+                if (baro.available) Tracker.sessionAscent = baro.ascent
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     private val listener = object : LocationListener {
         override fun onLocationChanged(l: Location) {
             Tracker.last[l.provider ?: ""] = l
-            if (Tracker.firstGpsSec < 0 && l.provider == LocationManager.GPS_PROVIDER) {
-                Tracker.firstGpsSec = ((SystemClock.elapsedRealtime() - Tracker.startElapsed) / 1000).toInt()
+            if (l.provider == LocationManager.GPS_PROVIDER) {
+                val now = SystemClock.elapsedRealtime()
+                if (Tracker.firstGpsSec < 0) {
+                    Tracker.firstGpsSec = ((now - Tracker.startElapsed) / 1000).toInt()
+                }
+                val still = motion.hasData && !motion.isMoving(now)
+                Tracker.filteredFix = kalman.process(l.latitude, l.longitude, l.accuracy, System.currentTimeMillis(), still)
             }
             Tracker.changed()
         }
@@ -214,23 +265,28 @@ class TrackingService : Service() {
             var used = 0
             var cn0Sum = 0f
             val per = HashMap<String, Int>()
+            val list = ArrayList<SatInfo>(s.satelliteCount)
             for (i in 0 until s.satelliteCount) {
-                if (s.usedInFix(i)) {
+                val u = s.usedInFix(i)
+                val c = s.getConstellationType(i)
+                val cn0 = s.getCn0DbHz(i)
+                list.add(SatInfo(s.getSvid(i), c, s.getAzimuthDegrees(i), s.getElevationDegrees(i), cn0, u))
+                if (u) {
                     used++
-                    cn0Sum += s.getCn0DbHz(i)
-                    val n = constellation(s.getConstellationType(i))
+                    cn0Sum += cn0
+                    val n = constellation(c)
                     per[n] = (per[n] ?: 0) + 1
                 }
             }
             Tracker.satsVisible = s.satelliteCount
             Tracker.satsUsed = used
             Tracker.cn0 = if (used > 0) cn0Sum / used else 0f
-            Tracker.satsDetail = per.entries.joinToString("، ") { it.key + ":" + it.value }
+            Tracker.satsDetail = per.entries.joinToString("، ") { "${it.key}:${it.value}" }
+            Tracker.satsList = list
             Tracker.changed()
         }
     }
 
-    /** يسجّل المستمعين. معدل أبطأ عندما تكون الواجهة مخفية لتوفير البطارية. */
     @SuppressLint("MissingPermission")
     private fun registerLocation(): Boolean {
         val minTime = if (Tracker.uiVisible) 1000L else (intervalSec() * 500L).coerceIn(1000L, 15000L)
@@ -250,14 +306,13 @@ class TrackingService : Service() {
     private fun fresh(p: String): Location? =
         Tracker.fresh(p, maxOf(30, intervalSec() * 2).toLong())
 
-    // ------------------------------------------------------------ الدورة الدورية
-
     private val tick = object : Runnable {
         override fun run() {
             if (!started) return
             val now = SystemClock.elapsedRealtime()
             try {
                 if (wakeLock?.isHeld == false) wakeLock?.acquire(WAKE_TIMEOUT_MS)
+                Tracker.isMoving = motion.isMoving(now)
                 readEnvironment()
                 updateTower()
                 val ipGap = if (Tracker.ip == null) 30_000L else 120_000L
@@ -293,17 +348,17 @@ class TrackingService : Service() {
     private fun wifiText(): String = try {
         val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
         if (!wm.isWifiEnabled) {
-            "واي فاي: مغلق"
+            "مغلق"
         } else {
             val i = wm.connectionInfo
             val near = try { wm.scanResults.size } catch (e: SecurityException) { -1 }
             val ssid = i?.ssid?.trim('"') ?: ""
             val conn = if (i != null && i.networkId != -1)
-                "متصل بـ $ssid (${i.rssi} dBm، ${i.frequency} MHz)" else "غير متصل"
-            "واي فاي: $conn" + if (near >= 0) " | شبكات قريبة: $near" else ""
+                "متصل بـ ${ssid} (${i.rssi} dBm)" else "غير متصل"
+            conn + if (near >= 0) " • قريبة: ${near}" else ""
         }
     } catch (e: Exception) {
-        "واي فاي: غير متاح"
+        "غير متاح"
     }
 
     private fun refreshIp() {
@@ -357,7 +412,7 @@ class TrackingService : Service() {
             var msg = ""
             var pos: Triple<Double, Double, Int>? = null
             try {
-                val url = "https://opencellid.org/cell/get?key=$key&mcc=${reg.mcc}&mnc=${reg.mnc}" +
+                val url = "https://opencellid.org/cell/get?key=${key}&mcc=${reg.mcc}&mnc=${reg.mnc}" +
                     "&lac=${reg.area}&cellid=${reg.id}&format=json"
                 val j = Net.getJson(url)
                 if (j.has("lat") && j.has("lon")) {
@@ -378,8 +433,6 @@ class TrackingService : Service() {
         }.start()
     }
 
-    // ------------------------------------------------------------ التسجيل
-
     private fun record() {
         val maxAcc = prefs.getInt("maxacc", 0)
         var g = fresh(LocationManager.GPS_PROVIDER)
@@ -389,30 +442,33 @@ class TrackingService : Service() {
             if (n != null && n.accuracy > maxAcc) n = null
         }
         if (g == null && n == null) return
+        val nowE = SystemClock.elapsedRealtime()
+        val still = motion.hasData && !motion.isMoving(nowE)
+
+        val fGps = if (g != null) Tracker.filteredFix ?: BestFix(g.latitude, g.longitude, g.accuracy) else null
         val reg = Tracker.cells.firstOrNull { it.registered }
         val ip = Tracker.ip
         val tp = Tracker.towerPos
+        val speedVal = if (g != null && g.hasSpeed()) (if (still && g.speed < 0.8f) 0f else g.speed) else null
         val row = Row(
             ts = System.currentTimeMillis(), session = Tracker.session,
-            gpsLat = g?.latitude, gpsLng = g?.longitude, gpsAcc = g?.accuracy,
+            gpsLat = fGps?.lat, gpsLng = fGps?.lng, gpsAcc = g?.accuracy,
             netLat = n?.latitude, netLng = n?.longitude, netAcc = n?.accuracy,
             sats = Tracker.satsUsed, cell = reg?.plain() ?: "", ip = ip?.ip ?: "",
             ipLat = ip?.lat, ipLng = ip?.lng,
             towerLat = tp?.first, towerLng = tp?.second, towerRange = tp?.third,
-            speed = if (g != null && g.hasSpeed()) g.speed else null,
-            alt = if (g != null && g.hasAltitude()) g.altitude else null,
+            speed = speedVal,
+            alt = if (g != null && g.hasAltitude() && g.accuracy <= 35f) g.altitude else null,
             mock = (g?.mockFlag() ?: false) || (n?.mockFlag() ?: false)
         )
         val b = row.best ?: return
-        val nowE = SystemClock.elapsedRealtime()
 
-        // تسجيل ذكي: عند الثبات لا نحفظ قراءة مكررة أكثر من مرة كل دقيقة
         val prev = lastInserted
         if (prefs.getBoolean("smart", true) && prev != null && nowE - lastInsertAt < 60_000L) {
             val d = meters(prev.lat, prev.lng, b.lat, b.lng)
-            val still = d < maxOf(8f, 0.5f * (prev.acc + b.acc))
+            val threshold = if (still) maxOf(14f, 0.75f * (prev.acc + b.acc)) else maxOf(8f, 0.5f * (prev.acc + b.acc))
             val slow = row.speed == null || row.speed < 0.5f
-            if (still && slow) {
+            if (d < threshold && slow) {
                 lastRecordAt = nowE
                 Tracker.skipped++
                 return
@@ -430,13 +486,14 @@ class TrackingService : Service() {
         lastInsertAt = nowE
         lastInserted = b
 
-        // إحصاءات الجلسة الحية
         val a = anchor
-        if (a == null) {
+        if (a == null || anchorIsGps != row.isGps) {
             anchor = b
+            anchorIsGps = row.isGps
         } else {
             val d = stepDist(a, b)
-            if (d > 0f) {
+            val allowMove = !still || d > maxOf(18f, a.acc + b.acc)
+            if (d > 0f && allowMove) {
                 Tracker.sessionDist += d
                 anchor = b
             }
@@ -444,24 +501,27 @@ class TrackingService : Service() {
         Tracker.sessionPoints++
         val sp = row.speed
         if (sp != null && sp < 90f && sp > Tracker.sessionMaxMs) Tracker.sessionMaxMs = sp
-        val alt = row.alt
-        if (alt != null) {
-            val ref = altRef
-            if (ref == null) {
-                altRef = alt
-            } else {
-                val diff = alt - ref
-                if (diff >= 3.0) {
-                    Tracker.sessionAscent += diff.toFloat()
+
+        if (!baro.available) {
+            val alt = row.alt
+            if (alt != null && g != null && g.accuracy <= 25f) {
+                val ref = altRef
+                if (ref == null) {
                     altRef = alt
-                } else if (diff <= -3.0) {
-                    altRef = alt
+                } else {
+                    val diff = alt - ref
+                    if (abs(diff) > 25.0) {
+                        altRef = alt
+                    } else if (diff >= 3.0) {
+                        Tracker.sessionAscent += diff.toFloat()
+                        altRef = alt
+                    } else if (diff <= -3.0) {
+                        altRef = alt
+                    }
                 }
             }
         }
     }
-
-    // ------------------------------------------------------------ الإشعار
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -503,7 +563,8 @@ class TrackingService : Service() {
             n != null -> String.format(Locale.US, "Network ±%.0f م", n.accuracy)
             else -> "بحث عن إشارة"
         }
-        val text = "$src • ${Tracker.satsUsed} قمر • ${fmtDist(Tracker.sessionDist)} • ${Tracker.sessionPoints} نقطة"
+        val state = if (Tracker.hasAccel && !Tracker.isMoving) "ثابت" else "نشط"
+        val text = "${src} • ${state} • ${Tracker.satsUsed} قمر • ${fmtDist(Tracker.sessionDist)}"
         if (text == lastNotifText) return
         lastNotifText = text
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))

@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import kotlin.math.abs
 
 data class Row(
     val ts: Long, val session: Long,
@@ -12,13 +13,12 @@ data class Row(
     val sats: Int, val cell: String, val ip: String,
     val ipLat: Double?, val ipLng: Double?,
     val towerLat: Double?, val towerLng: Double?, val towerRange: Int?,
-    val speed: Float?,      // م/ث من GPS إن توفرت
-    val alt: Double?,       // الارتفاع بالمتر من GPS إن توفر
-    val mock: Boolean       // موقع وهمي
+    val speed: Float?,
+    val alt: Double?,
+    val mock: Boolean
 ) {
     val isGps: Boolean get() = gpsLat != null && gpsLng != null
 
-    /** أفضل موقع متاح: GPS أولًا ثم Network */
     val best: BestFix?
         get() = when {
             gpsLat != null && gpsLng != null -> BestFix(gpsLat, gpsLng, gpsAcc ?: 0f)
@@ -33,10 +33,6 @@ data class SessionInfo(
     val maxKmh: Float, val avgKmh: Float, val ascent: Float
 )
 
-/**
- * سرعة كل صف بالمتر/ثانية: من GPS إن وُجدت، وإلا تُحسب من المسافة والزمن بين النقطتين.
- * ثم تُنعَّم بمتوسط متحرك على 3 نقاط لتقليل القفزات.
- */
 fun speedsOf(rows: List<Row>): List<Float> {
     val raw = FloatArray(rows.size)
     var prev: Row? = null
@@ -46,7 +42,7 @@ fun speedsOf(rows: List<Row>): List<Float> {
         var v = 0f
         if (r.speed != null) {
             v = r.speed
-        } else if (p != null) {
+        } else if (p != null && p.isGps == r.isGps) {
             val pb = p.best
             val dt = (r.ts - p.ts) / 1000f
             if (pb != null && dt > 0f && dt <= 300f) {
@@ -67,16 +63,28 @@ fun speedsOf(rows: List<Row>): List<Float> {
     }
 }
 
-/** إجمالي الصعود بمرشح تباطؤ 3 أمتار حتى لا يُحسب ضجيج الارتفاع */
 fun ascentOf(rows: List<Row>): Float {
     var ref: Double? = null
     var up = 0.0
     for (r in rows) {
+        if (!r.isGps) continue
         val a = r.alt ?: continue
         val rf = ref
-        if (rf == null) { ref = a; continue }
+        if (rf == null) {
+            ref = a
+            continue
+        }
         val diff = a - rf
-        if (diff >= 3.0) { up += diff; ref = a } else if (diff <= -3.0) { ref = a }
+        if (abs(diff) > 25.0) {
+            ref = a
+            continue
+        }
+        if (diff >= 3.0) {
+            up += diff
+            ref = a
+        } else if (diff <= -3.0) {
+            ref = a
+        }
     }
     return up.toFloat()
 }
@@ -85,14 +93,19 @@ fun summarize(rows: List<Row>): List<SessionInfo> =
     rows.groupBy { it.session }.map { (id, rs) ->
         var dist = 0f
         var anchor: BestFix? = null
+        var anchorGps = false
         for (r in rs) {
             val b = r.best ?: continue
             val a = anchor
-            if (a == null) {
+            if (a == null || anchorGps != r.isGps) {
                 anchor = b
+                anchorGps = r.isGps
             } else {
                 val d = stepDist(a, b)
-                if (d > 0f) { dist += d; anchor = b }
+                if (d > 0f) {
+                    dist += d
+                    anchor = b
+                }
             }
         }
         var maxS = 0f
@@ -101,7 +114,10 @@ fun summarize(rows: List<Row>): List<SessionInfo> =
         for (v in speedsOf(rs)) {
             if (v < 90f) {
                 if (v > maxS) maxS = v
-                if (v > 0.5f) { sum += v; n++ }
+                if (v > 0.5f) {
+                    sum += v
+                    n++
+                }
             }
         }
         SessionInfo(
@@ -167,7 +183,6 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "history.db",
         writableDatabase.insert("fixes", null, v)
     }
 
-    /** session < 0 تعني كل الجلسات */
     fun all(session: Long = -1L): List<Row> {
         val out = ArrayList<Row>()
         val sql = "SELECT ts,session,gps_lat,gps_lng,gps_acc,net_lat,net_lng,net_acc,sats,cell,ip," +
