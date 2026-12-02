@@ -1,6 +1,8 @@
 package com.example.locationlab
 
 import android.hardware.SensorManager
+import android.location.Location
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -11,6 +13,12 @@ data class SatInfo(
     val elevation: Float,
     val cn0: Float,
     val used: Boolean
+)
+
+data class IntegrityReport(
+    val score: Int,
+    val level: String,
+    val reasons: List<String>
 )
 
 class KalmanFilter2D(private val qMoving: Float = 2.5f) {
@@ -133,5 +141,104 @@ class BaroTracker {
         val b = baseAlt ?: return 0f
         val c = smoothAlt ?: return 0f
         return c - b
+    }
+}
+
+class IntegrityEngine {
+    private var prevGpsLat: Double? = null
+    private var prevGpsLng: Double? = null
+    private var prevGpsMs: Long = 0L
+    private var lastJumpMs: Long = 0L
+
+    fun reset() {
+        prevGpsLat = null
+        prevGpsLng = null
+        prevGpsMs = 0L
+        lastJumpMs = 0L
+    }
+
+    fun onGpsFix(lat: Double, lng: Double, nowMs: Long) {
+        val pLat = prevGpsLat
+        val pLng = prevGpsLng
+        if (pLat != null && pLng != null) {
+            val dtSec = (nowMs - prevGpsMs) / 1000f
+            if (dtSec > 0.2f && dtSec < 120f) {
+                val dist = meters(pLat, pLng, lat, lng)
+                if (dist > 300f && (dist / dtSec) > 120f) {
+                    lastJumpMs = nowMs
+                }
+            }
+        }
+        prevGpsLat = lat
+        prevGpsLng = lng
+        prevGpsMs = nowMs
+    }
+
+    fun evaluate(
+        gps: Location?,
+        net: Location?,
+        sats: List<SatInfo>,
+        ip: IpInfo?,
+        vpn: Boolean,
+        nowMs: Long
+    ): IntegrityReport {
+        var score = 100
+        val reasons = ArrayList<String>()
+
+        val mockDetected = (gps != null && gps.mockFlag()) || (net != null && net.mockFlag())
+        if (mockDetected) {
+            score -= 60
+            reasons.add("موقع وهمي (Mock) مفعّل على الجهاز")
+        }
+
+        if (lastJumpMs > 0L && nowMs - lastJumpMs < 60_000L) {
+            score -= 25
+            reasons.add("رُصدت قفزة مكانية غير منطقية فيزيائيًا")
+        }
+
+        if (gps != null && net != null) {
+            val gap = gps.distanceTo(net)
+            val allowed = maxOf(500f, (gps.accuracy + net.accuracy) * 2f)
+            if (gap > maxOf(1500f, allowed)) {
+                score -= 20
+                reasons.add("تباعد كبير بين GPS والشبكة (${fmtDist(gap)})")
+            } else if (gap > allowed) {
+                score -= 10
+                reasons.add("اختلاف ملحوظ بين GPS والشبكة (${fmtDist(gap)})")
+            }
+        }
+
+        val usedSats = sats.filter { it.used && it.cn0 > 0f }
+        if (usedSats.size >= 4) {
+            val mean = usedSats.map { it.cn0.toDouble() }.average()
+            val variance = usedSats.map { (it.cn0 - mean) * (it.cn0 - mean) }.average()
+            val std = sqrt(variance)
+            if (std < 1.0) {
+                score -= 15
+                reasons.add("تجانس غير طبيعي في قوة إشارة الأقمار (مؤشر تشويش/تزييف)")
+            }
+        } else if (gps != null && sats.isNotEmpty() && usedSats.isEmpty()) {
+            score -= 10
+            reasons.add("توجد قراءة GPS رغم عدم استخدام أقمار حاليًا")
+        }
+
+        if (ip != null && ip.timezone.isNotEmpty()) {
+            val localTz = TimeZone.getDefault().id
+            if (vpn) {
+                reasons.add("VPN مفعّل (اختلاف موقع الـ IP متوقع)")
+            } else if (localTz != ip.timezone) {
+                score -= 10
+                reasons.add("اختلاف المنطقة الزمنية للـ IP بدون VPN")
+            }
+        }
+
+        val clamped = score.coerceIn(0, 100)
+        val level = when {
+            clamped >= 85 -> "موثوق"
+            clamped >= 60 -> "تحذير"
+            else -> "مشبوه"
+        }
+        if (reasons.isEmpty()) reasons.add("جميع المصادر والحساسات متطابقة وسليمة")
+        return IntegrityReport(clamped, level, reasons)
     }
 }

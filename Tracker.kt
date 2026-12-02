@@ -23,6 +23,9 @@ object Tracker {
     var hasBaro = false
     var baroDelta = 0f
 
+    var integrity = IntegrityReport(100, "موثوق", listOf("بانتظار بدء التتبع"))
+    var adaptiveMode = "تكيفي: جاهز"
+
     var ip: IpInfo? = null
     var ipError = false
     var vpn = false

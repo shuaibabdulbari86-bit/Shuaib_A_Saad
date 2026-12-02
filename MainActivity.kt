@@ -66,6 +66,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricDur: TextView
     private lateinit var metricDist: TextView
     private lateinit var metricSpd: TextView
+    private lateinit var integrityBadge: TextView
+    private lateinit var integrityText: TextView
     private lateinit var sensorSummary: TextView
     private lateinit var skyplot: SkyplotView
     private lateinit var skyInfo: TextView
@@ -80,7 +82,7 @@ class MainActivity : AppCompatActivity() {
 
     private var askedNotif = false
     private var autoBoxRef: CheckBox? = null
-    private var mapSession = -1L
+    private var mapSession = -1L      // -1 كل السجل، -2 آخر جلسة، -3 مقارنة حية، >=0 رقم الجلسة
     private var gpxSession = -1L
     private var showingChart = false
     private var settingsOpen = false
@@ -109,6 +111,7 @@ class MainActivity : AppCompatActivity() {
     private fun cAccent() = 0xFF2563EB.toInt()
     private fun cDanger() = 0xFFDC2626.toInt()
     private fun cSuccess() = 0xFF16A34A.toInt()
+    private fun cWarn() = 0xFFD97706.toInt()
 
     private fun roundedBg(fill: Int, stroke: Int = 0, radiusDp: Int = 14): GradientDrawable {
         val d = GradientDrawable()
@@ -261,6 +264,7 @@ class MainActivity : AppCompatActivity() {
         tabBtns = btns
         barWrap.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // ---- بطاقة التحكم الرئيسية
         val heroCard = card()
         val topRow = LinearLayout(this)
         topRow.orientation = LinearLayout.HORIZONTAL
@@ -296,11 +300,34 @@ class MainActivity : AppCompatActivity() {
         metricsRow.addView(m3Box, weighted())
         heroCard.addView(metricsRow)
 
+        // ---- بطاقة موثوقية الموقع وكشف التشويش
+        val integrityCard = card()
+        val intTop = LinearLayout(this)
+        intTop.orientation = LinearLayout.HORIZONTAL
+        intTop.gravity = Gravity.CENTER_VERTICAL
+        val intTitle = TextView(this)
+        intTitle.text = "موثوقية الموقع وكشف التشويش"
+        intTitle.textSize = 14.5f
+        intTitle.setTypeface(null, Typeface.BOLD)
+        intTitle.setTextColor(cText())
+        integrityBadge = TextView(this)
+        integrityBadge.textSize = 12f
+        integrityBadge.setTypeface(null, Typeface.BOLD)
+        integrityBadge.setPadding(dp(10), dp(4), dp(10), dp(4))
+        intTop.addView(intTitle, weighted())
+        intTop.addView(integrityBadge)
+        integrityCard.addView(intTop)
+        integrityText = bodyText()
+        integrityText.setPadding(0, dp(8), 0, 0)
+        integrityCard.addView(integrityText)
+
+        // ---- بطاقة الموقع ودمج الحساسات
         val posCard = card()
         posCard.addView(cardTitle("الموقع ودمج الحساسات (Kalman + Motion)"))
         sensorSummary = bodyText()
         posCard.addView(sensorSummary)
 
+        // ---- بطاقة رادار الأقمار
         val skyCard = card()
         skyCard.addView(cardTitle("رادار الأقمار الصناعية (Skyplot)"))
         skyInfo = bodyText()
@@ -309,21 +336,24 @@ class MainActivity : AppCompatActivity() {
         skyCard.addView(skyInfo)
         skyCard.addView(skyplot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
 
+        // ---- بطاقة الشبكة والـ VPN
         val netCard = card()
         netCard.addView(cardTitle("الشبكة والـ IP وفحص الـ VPN"))
         netInfo = bodyText()
         netCard.addView(netInfo)
 
+        // ---- بطاقة أبراج الجوال
         val cellCard = card()
         cellCard.addView(cardTitle("أبراج الجوال (★ = البرج المتصل)"))
         cellInfo = bodyText()
         cellCard.addView(cellInfo)
 
+        // ---- بطاقة الإعدادات والتحديثات
         val settingsCard = card()
-        settingsToggle = pillBtn("الإعدادات والتحكم ▾", if (isDark()) 0xFF252E3B.toInt() else 0xFFE2E8F0.toInt(), cText()) {
+        settingsToggle = pillBtn("الإعدادات والتحديثات ▾", if (isDark()) 0xFF252E3B.toInt() else 0xFFE2E8F0.toInt(), cText()) {
             settingsOpen = !settingsOpen
             settingsBody.visibility = if (settingsOpen) View.VISIBLE else View.GONE
-            settingsToggle.text = if (settingsOpen) "الإعدادات والتحكم ▴" else "الإعدادات والتحكم ▾"
+            settingsToggle.text = if (settingsOpen) "الإعدادات والتحديثات ▴" else "الإعدادات والتحديثات ▾"
         }
         settingsCard.addView(settingsToggle)
 
@@ -341,6 +371,11 @@ class MainActivity : AppCompatActivity() {
         smartBox.text = "تسجيل ذكي: تخطّي القراءات المتكررة عند الثبات"
         smartBox.isChecked = prefs.getBoolean("smart", true)
         smartBox.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("smart", c).apply() }
+
+        val adaptiveBox = CheckBox(this)
+        adaptiveBox.text = "تتبع تكيفي ذكي (يرفع الدقة عند السرعة والانعطاف ويوفر البطارية عند الثبات)"
+        adaptiveBox.isChecked = prefs.getBoolean("adaptive", true)
+        adaptiveBox.setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean("adaptive", c).apply() }
 
         val autoBox = CheckBox(this)
         autoBox.text = "استئناف التتبع تلقائيًا بعد إعادة تشغيل الجوال"
@@ -393,13 +428,17 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_SETTINGS))
             }
         }
+        val updateBtn = smallBtn("التحقق من وجود تحديث للتطبيق (${Updater.currentVersion(this)})") {
+            Updater.check(this, silentIfUpToDate = false)
+        }
         val btnGap = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         btnGap.topMargin = dp(8)
 
         settingsBody.addView(recordBox)
         settingsBody.addView(smartBox)
+        settingsBody.addView(adaptiveBox)
         settingsBody.addView(autoBox)
-        settingsBody.addView(label("فترة التسجيل"))
+        settingsBody.addView(label("فترة التسجيل الأساسية"))
         settingsBody.addView(intervalSpin)
         settingsBody.addView(label("تجاهل القراءات ذات دقة"))
         settingsBody.addView(accSpin)
@@ -407,10 +446,12 @@ class MainActivity : AppCompatActivity() {
         settingsBody.addView(keyEdit)
         settingsBody.addView(saveKey, btnGap)
         settingsBody.addView(batteryBtn, btnGap)
+        settingsBody.addView(updateBtn, btnGap)
         settingsCard.addView(settingsBody)
 
         val liveCol = vbox()
         liveCol.addView(heroCard)
+        liveCol.addView(integrityCard)
         liveCol.addView(posCard)
         liveCol.addView(skyCard)
         liveCol.addView(netCard)
@@ -420,6 +461,7 @@ class MainActivity : AppCompatActivity() {
         liveView.setBackgroundColor(cBg())
         liveView.addView(liveCol)
 
+        // ---- تبويب السجل
         val histActionsCard = card()
         val exportRow = LinearLayout(this)
         exportRow.addView(smallBtn("تصدير CSV") { csvLauncher.launch("location_history.csv") }, weighted(6))
@@ -447,6 +489,7 @@ class MainActivity : AppCompatActivity() {
         histView.setBackgroundColor(cBg())
         histView.addView(histCol)
 
+        // ---- تبويب الخريطة
         mapView = WebView(this)
         mapView.settings.javaScriptEnabled = true
         mapView.settings.domStorageEnabled = true
@@ -456,8 +499,9 @@ class MainActivity : AppCompatActivity() {
         mapLabel.setPadding(dp(12), dp(6), dp(12), dp(6))
         val mapBar = LinearLayout(this)
         mapBar.setPadding(dp(12), dp(4), dp(12), dp(4))
-        mapBar.addView(smallBtn("كل السجل") { mapSession = -1L; loadMap() }, weighted(6))
-        mapBar.addView(smallBtn("آخر جلسة") { mapSession = -2L; loadMap() }, weighted())
+        mapBar.addView(smallBtn("مقارنة حية") { mapSession = -3L; loadMap() }, weighted(6))
+        mapBar.addView(smallBtn("آخر جلسة") { mapSession = -2L; loadMap() }, weighted(6))
+        mapBar.addView(smallBtn("كل السجل") { mapSession = -1L; loadMap() }, weighted())
         mapBox = LinearLayout(this)
         mapBox.orientation = LinearLayout.VERTICAL
         mapBox.setBackgroundColor(cBg())
@@ -465,6 +509,7 @@ class MainActivity : AppCompatActivity() {
         mapBox.addView(mapLabel)
         mapBox.addView(mapView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        // ---- شاشة الرسوم البيانية
         val chartTopBar = LinearLayout(this)
         chartTopBar.orientation = LinearLayout.HORIZONTAL
         chartTopBar.gravity = Gravity.CENTER_VERTICAL
@@ -543,6 +588,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         show(0)
+        Updater.check(this, silentIfUpToDate = true)
     }
 
     private fun confirm(msg: String, onYes: () -> Unit) {
@@ -673,6 +719,17 @@ class MainActivity : AppCompatActivity() {
             metricSpd.text = "—"
         }
 
+        val ir = t.integrity
+        val (iColor, iBg) = when {
+            ir.score >= 85 -> Pair(cSuccess(), if (isDark()) 0xFF142E20.toInt() else 0xFFDCFCE7.toInt())
+            ir.score >= 60 -> Pair(cWarn(), if (isDark()) 0xFF332611.toInt() else 0xFFFEF3C7.toInt())
+            else -> Pair(cDanger(), if (isDark()) 0xFF3B1B1F.toInt() else 0xFFFEE2E2.toInt())
+        }
+        integrityBadge.text = "${ir.score}% • ${ir.level}"
+        integrityBadge.setTextColor(iColor)
+        integrityBadge.background = roundedBg(iBg, 0, 20)
+        integrityText.text = ir.reasons.joinToString("\n") { "${rlm}• ${it}" }
+
         val gps = t.last[gpsP]
         val net = t.last[netP]
         val ref = t.fresh(gpsP, 30) ?: t.fresh(netP, 30)
@@ -682,6 +739,7 @@ class MainActivity : AppCompatActivity() {
         if (t.running) {
             posSb.append(String.format(Locale.US, "%sجلسة #%d • %d نقطة • صعود %.0f م • تخطّي %d\n",
                 rlm, t.session, t.sessionPoints, t.sessionAscent, t.skipped))
+            posSb.append("${rlm}وضع التتبع: ${t.adaptiveMode}\n")
             if (t.firstGpsSec >= 0) posSb.append("${rlm}أول إشارة GPS: بعد ${t.firstGpsSec} ث\n")
         }
         posSb.append(coordLine("GPS", gps))
@@ -706,9 +764,6 @@ class MainActivity : AppCompatActivity() {
         posSb.append("${rlm}حساس الحركة: ${motionStr}\n")
         val baroStr = if (t.hasBaro) String.format(Locale.US, "نشط (تغيّر %+.1f م)", t.baroDelta) else "غير متوفر بالجهاز"
         posSb.append("${rlm}حساس البارومتر: ${baroStr}")
-        if ((gps != null && gps.mockFlag()) || (net != null && net.mockFlag())) {
-            posSb.append("\n${rlm}⚠ تنبيه: موقع وهمي (Mock) مفعّل على الجهاز.")
-        }
         sensorSummary.text = posSb.toString()
 
         val skySb = StringBuilder()
@@ -796,9 +851,10 @@ class MainActivity : AppCompatActivity() {
         for (s in list) {
             val c = card()
             val name = if (s.id == 0L) "جلسات قديمة" else "جلسة #${s.id}"
-            c.addView(cardTitle("${name}  •  ${hms(s.start)}"))
+            c.addView(cardTitle("${name} (${s.activity})  •  ${hms(s.start)}"))
             val info = bodyText()
-            info.text = "${rlm}المدة: ${fmtDur(s.end - s.start)} • المسافة: ${fmtDist(s.dist)} • ${s.count} قراءة (GPS ${s.gpsCount})\n" +
+            info.text = "${rlm}المدة: ${fmtDur(s.end - s.start)} (حركة ${fmtDur(s.movingMs)} • توقف ${fmtDur(s.stoppedMs)})\n" +
+                "${rlm}المسافة: ${fmtDist(s.dist)} • ${s.count} قراءة (GPS ${s.gpsCount}) • توقفات: ${s.stopsCount}\n" +
                 String.format(Locale.US, "%sأقصى سرعة %.1f كم/س • متوسط الحركة %.1f كم/س • صعود %.0f م", rlm, s.maxKmh, s.avgKmh, s.ascent)
             info.setPadding(0, 0, 0, dp(10))
             c.addView(info)
@@ -849,7 +905,7 @@ class MainActivity : AppCompatActivity() {
         chartSummary.text = "جارٍ تحميل بيانات الجلسة..."
         speedChart.setData(emptyList(), "كم/س", cAccent(), true, 1, "جارٍ التحميل...")
         altChart.setData(emptyList(), "م", cSuccess(), false, 0, "جارٍ التحميل...")
-        accChart.setData(emptyList(), "م", 0xFFD97706.toInt(), true, 0, "جارٍ التحميل...")
+        accChart.setData(emptyList(), "م", cWarn(), true, 0, "جارٍ التحميل...")
 
         Thread {
             val rows = db.all(sessionId)
@@ -882,7 +938,8 @@ class MainActivity : AppCompatActivity() {
             if (rows.isEmpty() || info == null) {
                 sb.append("لا توجد قراءات في هذه الجلسة.")
             } else {
-                sb.append("${rlm}المدة: ${fmtDur(info.end - info.start)} • المسافة: ${fmtDist(info.dist)} • القراءات: ${info.count}\n")
+                sb.append("${rlm}النشاط: ${info.activity} • المدة: ${fmtDur(info.end - info.start)} (حركة ${fmtDur(info.movingMs)} • توقف ${fmtDur(info.stoppedMs)})\n")
+                sb.append("${rlm}المسافة: ${fmtDist(info.dist)} • القراءات: ${info.count} • توقفات: ${info.stopsCount}\n")
                 sb.append(String.format(Locale.US, "%sأقصى سرعة: %.1f كم/س • متوسط الحركة: %.1f كم/س\n", rlm, info.maxKmh, info.avgKmh))
                 sb.append(String.format(Locale.US, "%sإجمالي الصعود: %.0f م", rlm, info.ascent))
                 if (minAlt != null && maxAlt != null) {
@@ -915,7 +972,7 @@ class MainActivity : AppCompatActivity() {
                 accChart.setData(
                     pts = accPts,
                     unitLabel = "م",
-                    color = 0xFFD97706.toInt(),
+                    color = cWarn(),
                     zeroMin = true,
                     decimalPlaces = 0,
                     emptyMsg = "لا توجد قراءات GPS كافية\nلعرض منحنى الدقة"
@@ -985,8 +1042,62 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun loadLiveCompareMap() {
+        val g = Tracker.last[gpsP]
+        val n = Tracker.last[netP]
+        val tp = Tracker.towerPos
+        val ip = Tracker.ip
+
+        val refLat = g?.latitude ?: n?.latitude
+        val refLng = g?.longitude ?: n?.longitude
+
+        val sb = StringBuilder("[")
+        var count = 0
+        fun addSrc(type: String, label: String, lat: Double, lng: Double, rad: Int, color: String, distStr: String) {
+            if (count > 0) sb.append(",")
+            count++
+            sb.append("{\"type\":\"").append(type)
+                .append("\",\"label\":\"").append(label.replace("\"", ""))
+                .append("\",\"lat\":").append(lat)
+                .append(",\"lng\":").append(lng)
+                .append(",\"rad\":").append(rad)
+                .append(",\"color\":\"").append(color)
+                .append("\",\"dist\":\"").append(distStr)
+                .append("\"}")
+        }
+
+        if (g != null) {
+            addSrc("gps", "GPS (±${g.accuracy.toInt()} م)", g.latitude, g.longitude, g.accuracy.toInt(), "#2563eb", "")
+        }
+        if (n != null) {
+            val d = if (refLat != null && refLng != null && g != null) fmtDist(meters(refLat, refLng, n.latitude, n.longitude)) else ""
+            addSrc("net", "الشبكة Network (±${n.accuracy.toInt()} م)", n.latitude, n.longitude, n.accuracy.toInt(), "#d97706", d)
+        }
+        if (tp != null) {
+            val d = if (refLat != null && refLng != null) fmtDist(meters(refLat, refLng, tp.first, tp.second)) else ""
+            addSrc("tower", "برج الجوال (~${tp.third} م)", tp.first, tp.second, maxOf(tp.third, 50), "#64748b", d)
+        }
+        if (ip != null && ip.lat != null && ip.lng != null) {
+            val d = if (refLat != null && refLng != null) fmtDist(meters(refLat, refLng, ip.lat, ip.lng)) else ""
+            addSrc("ip", "موقع الـ IP (${ip.city})", ip.lat, ip.lng, 0, "#9333ea", d)
+        }
+        sb.append("]")
+
+        val refJson = if (refLat != null && refLng != null) "[${refLat},${refLng}]" else "null"
+        val html = LIVE_COMPARE_HTML
+            .replace("__SOURCES__", sb.toString())
+            .replace("__REF__", refJson)
+
+        mapLabel.text = "مقارنة المصادر الحية — ${count} مصدر متاح الآن"
+        mapView.loadDataWithBaseURL("https://appassets.local/", html, "text/html", "utf-8", null)
+    }
+
     private fun loadMap() {
         val sel = mapSession
+        if (sel == -3L) {
+            loadLiveCompareMap()
+            return
+        }
         Thread {
             var rows = db.all(-1L)
             val target = if (sel == -2L) (rows.maxOfOrNull { it.session } ?: -1L) else sel
@@ -1028,6 +1139,72 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private val LIVE_COMPARE_HTML = """
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>html,body,#m{height:100%;margin:0}
+.box{position:absolute;z-index:999;left:8px;right:8px;background:#fff;color:#222;padding:8px 10px;border-radius:8px;font:13px sans-serif;direction:rtl}
+#e{top:8px;display:none}#lg{bottom:18px}
+#ipbtn{position:absolute;z-index:999;top:8px;right:8px;font:13px sans-serif;padding:6px 10px;border:0;border-radius:8px;background:#9333ea;color:#fff;display:none}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:4px}</style>
+</head><body><div id="e" class="box"></div><div id="m"></div>
+<button id="ipbtn">إظهار موقع الـ IP</button>
+<div id="lg" class="box">
+<span class="dot" style="background:#2563eb"></span>GPS &nbsp;
+<span class="dot" style="background:#d97706"></span>Network &nbsp;
+<span class="dot" style="background:#64748b"></span>برج الجوال &nbsp;
+<span class="dot" style="background:#9333ea"></span>الـ IP
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+var sources = __SOURCES__, ref = __REF__;
+var e = document.getElementById('e');
+function msg(t){ e.style.display='block'; e.textContent=t; }
+if (typeof L === 'undefined') { msg('تعذّر تحميل الخريطة، تأكد من الإنترنت.'); }
+else {
+  var map = L.map('m').setView([20,20],2);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+  if (sources.length === 0) { msg('شغّل التتبع أولًا لقراءة المصادر الحية.'); }
+  else {
+    var localPts = [], allPts = [], hasIp = false;
+    sources.forEach(function(s){
+      var ll = [s.lat, s.lng];
+      allPts.push(ll);
+      if (s.type === 'ip') hasIp = true; else localPts.push(ll);
+      if (s.rad > 0) {
+        L.circle(ll, {radius: s.rad, color: s.color, weight: 1, fillOpacity: 0.08}).addTo(map);
+      }
+      var title = s.label + (s.dist ? ' — يبعد ' + s.dist : '');
+      L.circleMarker(ll, {radius: 8, color: s.color, fillColor: s.color, fillOpacity: 0.9}).addTo(map).bindPopup(title).bindTooltip(title);
+      if (ref && (ref[0] !== s.lat || ref[1] !== s.lng)) {
+        L.polyline([ref, ll], {color: s.color, weight: 2, dashArray: '6,6'}).addTo(map);
+      }
+    });
+    var fitTarget = localPts.length > 0 ? localPts : allPts;
+    if (fitTarget.length === 1) map.setView(fitTarget[0], 16);
+    else map.fitBounds(L.latLngBounds(fitTarget).pad(0.25), {maxZoom: 17});
+    if (hasIp && localPts.length > 0) {
+      var btn = document.getElementById('ipbtn');
+      btn.style.display = 'block';
+      var showingAll = false;
+      btn.onclick = function(){
+        showingAll = !showingAll;
+        if (showingAll) {
+          map.fitBounds(L.latLngBounds(allPts).pad(0.2));
+          btn.textContent = 'العودة لموقعي';
+        } else {
+          if (localPts.length === 1) map.setView(localPts[0], 16);
+          else map.fitBounds(L.latLngBounds(localPts).pad(0.25), {maxZoom: 17});
+          btn.textContent = 'إظهار موقع الـ IP';
+        }
+      };
+    }
+  }
+}
+</script></body></html>
+"""
+
         private val MAP_HTML = """
 <!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

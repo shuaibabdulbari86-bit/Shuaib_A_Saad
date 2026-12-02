@@ -57,6 +57,7 @@ class TrackingService : Service(), SensorEventListener {
     private val kalman = KalmanFilter2D()
     private val motion = MotionDetector()
     private val baro = BaroTracker()
+    private val integrityEngine = IntegrityEngine()
 
     private var started = false
     private var registeredMinTime = -1L
@@ -68,6 +69,8 @@ class TrackingService : Service(), SensorEventListener {
     private var lastInserted: BestFix? = null
     private var lastInsertAt = 0L
     private var altRef: Double? = null
+    private var lastBearing: Float? = null
+    private var sharpTurnAt = 0L
     private var lastNotifText = ""
 
     override fun onCreate() {
@@ -96,6 +99,7 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     private fun intervalSec() = prefs.getInt("interval", 10).coerceAtLeast(5)
+    private fun adaptiveEnabled() = prefs.getBoolean("adaptive", true)
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
@@ -128,6 +132,7 @@ class TrackingService : Service(), SensorEventListener {
         kalman.reset()
         motion.reset()
         baro.reset()
+        integrityEngine.reset()
 
         Tracker.last.clear()
         Tracker.filteredFix = null
@@ -135,6 +140,8 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.satsList = emptyList()
         Tracker.hasAccel = false; Tracker.isMoving = true; Tracker.motionLevel = 0f
         Tracker.hasBaro = false; Tracker.baroDelta = 0f
+        Tracker.integrity = IntegrityReport(100, "موثوق", listOf("جارٍ فحص المصادر..."))
+        Tracker.adaptiveMode = if (adaptiveEnabled()) "تكيفي: نشط" else "يدوي ثابت"
         Tracker.session = db.nextSession()
         Tracker.sessionStart = System.currentTimeMillis()
         Tracker.sessionDist = 0f
@@ -152,6 +159,8 @@ class TrackingService : Service(), SensorEventListener {
         lastInserted = null
         lastInsertAt = 0L
         altRef = null
+        lastBearing = null
+        sharpTurnAt = 0L
         lastRecordAt = 0L
         lastIpAt = 0L
 
@@ -249,6 +258,16 @@ class TrackingService : Service(), SensorEventListener {
                 if (Tracker.firstGpsSec < 0) {
                     Tracker.firstGpsSec = ((now - Tracker.startElapsed) / 1000).toInt()
                 }
+                if (l.hasBearing() && l.speed > 1.5f) {
+                    val prevB = lastBearing
+                    if (prevB != null) {
+                        var diff = abs(l.bearing - prevB)
+                        if (diff > 180f) diff = 360f - diff
+                        if (diff >= 25f) sharpTurnAt = now
+                    }
+                    lastBearing = l.bearing
+                }
+                integrityEngine.onGpsFix(l.latitude, l.longitude, now)
                 val still = motion.hasData && !motion.isMoving(now)
                 Tracker.filteredFix = kalman.process(l.latitude, l.longitude, l.accuracy, System.currentTimeMillis(), still)
             }
@@ -287,9 +306,41 @@ class TrackingService : Service(), SensorEventListener {
         }
     }
 
+    private fun adaptiveConfig(now: Long): Pair<Long, Long> {
+        val baseMs = intervalSec() * 1000L
+        if (!adaptiveEnabled()) {
+            Tracker.adaptiveMode = "ثابت (كل ${intervalSec()} ث)"
+            val poll = if (Tracker.uiVisible) 1000L else (baseMs / 2).coerceIn(1000L, 15_000L)
+            return Pair(poll, baseMs)
+        }
+        val g = fresh(LocationManager.GPS_PROVIDER)
+        val spd = if (g != null && g.hasSpeed()) g.speed else 0f
+        val still = motion.hasData && !motion.isMoving(now) && spd < 0.5f
+        val fastOrTurn = spd > 6f || (sharpTurnAt > 0L && now - sharpTurnAt < 10_000L)
+        return when {
+            fastOrTurn -> {
+                val rec = (baseMs / 2).coerceAtLeast(3000L)
+                Tracker.adaptiveMode = "تكيفي: سرعة/انعطاف (دقة عالية • ${rec / 1000} ث)"
+                Pair(1000L, rec)
+            }
+            still -> {
+                val poll = if (Tracker.uiVisible) 3000L else maxOf(baseMs, 15_000L)
+                val rec = maxOf(baseMs, 20_000L)
+                Tracker.adaptiveMode = "تكيفي: ثبات (توفير بطارية)"
+                Pair(poll, rec)
+            }
+            else -> {
+                val poll = if (Tracker.uiVisible) 1000L else (baseMs / 2).coerceIn(1000L, 10_000L)
+                Tracker.adaptiveMode = "تكيفي: حركة عادية (${baseMs / 1000} ث)"
+                Pair(poll, baseMs)
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    private fun registerLocation(): Boolean {
-        val minTime = if (Tracker.uiVisible) 1000L else (intervalSec() * 500L).coerceIn(1000L, 15000L)
+    private fun registerLocation(desiredMinTime: Long = -1L): Boolean {
+        val minTime = if (desiredMinTime > 0L) desiredMinTime
+        else if (Tracker.uiVisible) 1000L else (intervalSec() * 500L).coerceIn(1000L, 15000L)
         if (minTime == registeredMinTime) return true
         lm.removeUpdates(listener)
         var any = false
@@ -317,9 +368,19 @@ class TrackingService : Service(), SensorEventListener {
                 updateTower()
                 val ipGap = if (Tracker.ip == null) 30_000L else 120_000L
                 if (now - lastIpAt >= ipGap) refreshIp()
-                val intervalMs = intervalSec() * 1000L
-                if (prefs.getBoolean("record", true) && now - lastRecordAt >= intervalMs - 300) record()
-                if (!registerLocation()) Tracker.lastError = "خدمة الموقع مغلقة أو غير متاحة."
+
+                Tracker.integrity = integrityEngine.evaluate(
+                    fresh(LocationManager.GPS_PROVIDER),
+                    fresh(LocationManager.NETWORK_PROVIDER),
+                    Tracker.satsList,
+                    Tracker.ip,
+                    Tracker.vpn,
+                    now
+                )
+
+                val (pollMs, recordGapMs) = adaptiveConfig(now)
+                if (prefs.getBoolean("record", true) && now - lastRecordAt >= recordGapMs - 300) record()
+                if (!registerLocation(pollMs)) Tracker.lastError = "خدمة الموقع مغلقة أو غير متاحة."
                 updateNotification()
             } catch (e: Exception) {
                 Tracker.lastError = "خطأ: ${e.message}"
@@ -563,8 +624,8 @@ class TrackingService : Service(), SensorEventListener {
             n != null -> String.format(Locale.US, "Network ±%.0f م", n.accuracy)
             else -> "بحث عن إشارة"
         }
-        val state = if (Tracker.hasAccel && !Tracker.isMoving) "ثابت" else "نشط"
-        val text = "${src} • ${state} • ${Tracker.satsUsed} قمر • ${fmtDist(Tracker.sessionDist)}"
+        val score = Tracker.integrity.score
+        val text = "${src} • ثقة ${score}% • ${Tracker.satsUsed} قمر • ${fmtDist(Tracker.sessionDist)}"
         if (text == lastNotifText) return
         lastNotifText = text
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))

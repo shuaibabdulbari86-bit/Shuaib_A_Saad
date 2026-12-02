@@ -30,7 +30,8 @@ data class Row(
 data class SessionInfo(
     val id: Long, val start: Long, val end: Long,
     val count: Int, val gpsCount: Int, val dist: Float,
-    val maxKmh: Float, val avgKmh: Float, val ascent: Float
+    val maxKmh: Float, val avgKmh: Float, val ascent: Float,
+    val movingMs: Long, val stoppedMs: Long, val stopsCount: Int, val activity: String
 )
 
 fun speedsOf(rows: List<Row>): List<Float> {
@@ -108,21 +109,62 @@ fun summarize(rows: List<Row>): List<SessionInfo> =
                 }
             }
         }
+
+        val sp = speedsOf(rs)
         var maxS = 0f
         var sum = 0f
         var n = 0
-        for (v in speedsOf(rs)) {
+        val movingSpeeds = ArrayList<Float>()
+        for (v in sp) {
             if (v < 90f) {
                 if (v > maxS) maxS = v
                 if (v > 0.5f) {
                     sum += v
                     n++
+                    movingSpeeds.add(v * 3.6f)
                 }
             }
         }
+
+        var movingMs = 0L
+        var stoppedMs = 0L
+        var stopsCount = 0
+        var stopRunMs = 0L
+        var inStop = false
+        for (i in 1 until rs.size) {
+            val dt = (rs[i].ts - rs[i - 1].ts).coerceIn(0L, 300_000L)
+            val moving = sp[i] >= 0.5f
+            if (moving) {
+                movingMs += dt
+                stopRunMs = 0L
+                inStop = false
+            } else {
+                stoppedMs += dt
+                stopRunMs += dt
+                if (!inStop && stopRunMs >= 60_000L) {
+                    stopsCount++
+                    inStop = true
+                }
+            }
+        }
+
+        val avgKmh = if (n > 0) sum / n * 3.6f else 0f
+        val p90 = if (movingSpeeds.isNotEmpty()) {
+            movingSpeeds.sort()
+            movingSpeeds[((movingSpeeds.size - 1) * 0.9f).toInt()]
+        } else 0f
+
+        val activity = when {
+            dist < 25f || movingMs < 15_000L -> "ثبات"
+            p90 >= 25f || avgKmh >= 18f -> "مركبة"
+            avgKmh >= 7.5f -> "جري / دراجة"
+            else -> "مشي"
+        }
+
         SessionInfo(
             id, rs.first().ts, rs.last().ts, rs.size, rs.count { it.isGps }, dist,
-            maxS * 3.6f, if (n > 0) sum / n * 3.6f else 0f, ascentOf(rs)
+            maxS * 3.6f, avgKmh, ascentOf(rs),
+            movingMs, stoppedMs, stopsCount, activity
         )
     }.sortedByDescending { it.id }
 
