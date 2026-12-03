@@ -23,8 +23,10 @@ object Tracker {
     var hasBaro = false
     var baroDelta = 0f
 
-    var integrity = IntegrityReport(100, "موثوق", listOf("بانتظار بدء التتبع"), 9, 9)
-    var simMode = "" // "" = حقيقي، "coord" = هجوم منسق، "joystick" = مسار وهمي، "rf" = تشويش لاسلكي
+    var integrity = IntegrityReport(100, "موثوق", listOf("بانتظار بدء التتبع"), 10, 10)
+    var injectMode = ""
+    var injectError = ""
+    var ignoreMockForTest = false
     val securityLog = ArrayList<SecurityEvent>()
     var adaptiveMode = "تكيفي: جاهز"
 
@@ -32,6 +34,7 @@ object Tracker {
     var ipError = false
     var vpn = false
     var wifiLine = ""
+    var wifiBssid = ""
 
     var cells: List<CellRec> = emptyList()
     var towerSig = ""

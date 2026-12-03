@@ -15,10 +15,12 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Criteria
 import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.provider.ProviderProperties
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
@@ -35,6 +37,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.random.Random
 
 class TrackingService : Service(), SensorEventListener {
 
@@ -51,6 +54,7 @@ class TrackingService : Service(), SensorEventListener {
     private lateinit var sm: SensorManager
     private lateinit var db: Db
     private lateinit var prefs: SharedPreferences
+    private lateinit var wifiStore: WifiAnchorStore
     private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
 
@@ -73,6 +77,11 @@ class TrackingService : Service(), SensorEventListener {
     private var sharpTurnAt = 0L
     private var lastNotifText = ""
 
+    private var testProviderActive = false
+    private var joyLat = 52.5200
+    private var joyLng = 13.4050
+    private var teleportStep = 0
+
     override fun onCreate() {
         super.onCreate()
         lm = getSystemService(LOCATION_SERVICE) as LocationManager
@@ -80,6 +89,7 @@ class TrackingService : Service(), SensorEventListener {
         sm = getSystemService(SENSOR_SERVICE) as SensorManager
         db = Db.get(this)
         prefs = getSharedPreferences("lab", MODE_PRIVATE)
+        wifiStore = WifiAnchorStore(prefs)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -140,7 +150,7 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.satsList = emptyList()
         Tracker.hasAccel = false; Tracker.isMoving = true; Tracker.motionLevel = 0f
         Tracker.hasBaro = false; Tracker.baroDelta = 0f
-        Tracker.integrity = IntegrityReport(100, "موثوق", listOf("جارٍ فحص الطبقات الـ 9..."), 9, 9)
+        Tracker.integrity = IntegrityReport(100, "موثوق", listOf("جارٍ فحص الطبقات الـ 10..."), 10, 10)
         Tracker.adaptiveMode = if (adaptiveEnabled()) "تكيفي: نشط" else "يدوي ثابت"
         Tracker.session = db.nextSession()
         Tracker.sessionStart = System.currentTimeMillis()
@@ -149,6 +159,7 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.savedCount = db.count()
         Tracker.towerSig = ""
         Tracker.lastError = ""
+        Tracker.injectError = ""
         Tracker.sessionMaxMs = 0f
         Tracker.sessionAscent = 0f
         Tracker.skipped = 0
@@ -181,6 +192,7 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.service = this
         Tracker.running = true
         prefs.edit().putBoolean("wasRunning", true).apply()
+        syncInjector()
         handler.post(tick)
         Tracker.changed()
     }
@@ -207,6 +219,7 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     private fun stopTracking(userRequested: Boolean) {
+        stopInjection()
         handler.removeCallbacks(tick)
         try { lm.removeUpdates(listener) } catch (e: Exception) { }
         try { lm.unregisterGnssStatusCallback(gnss) } catch (e: Exception) { }
@@ -227,6 +240,135 @@ class TrackingService : Service(), SensorEventListener {
         if (!started) return
         handler.removeCallbacks(tick)
         handler.post(tick)
+    }
+
+    fun syncInjector(): Boolean {
+        val mode = Tracker.injectMode
+        if (mode != "berlin" && mode != "joystick" && mode != "teleport") {
+            stopInjection()
+            Tracker.injectError = ""
+            refreshNow()
+            return true
+        }
+        if (!enableTestProvider()) {
+            Tracker.injectMode = ""
+            Tracker.changed()
+            return false
+        }
+        joyLat = 52.5200
+        joyLng = 13.4050
+        teleportStep = 0
+        Tracker.injectError = ""
+        handler.removeCallbacks(injectTick)
+        handler.post(injectTick)
+        refreshNow()
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun enableTestProvider(): Boolean {
+        if (testProviderActive) return true
+        return try {
+            try { lm.removeTestProvider(LocationManager.GPS_PROVIDER) } catch (_: Exception) { }
+            if (Build.VERSION.SDK_INT >= 31) {
+                lm.addTestProvider(
+                    LocationManager.GPS_PROVIDER,
+                    false, false, false, false, true, true, true,
+                    ProviderProperties.POWER_USAGE_LOW,
+                    ProviderProperties.ACCURACY_FINE
+                )
+            } else {
+                lm.addTestProvider(
+                    LocationManager.GPS_PROVIDER,
+                    false, false, false, false, true, true, true,
+                    Criteria.POWER_LOW,
+                    Criteria.ACCURACY_FINE
+                )
+            }
+            lm.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
+            testProviderActive = true
+            true
+        } catch (e: SecurityException) {
+            Tracker.injectError = "NEED_MOCK_PERMISSION"
+            false
+        } catch (e: Exception) {
+            Tracker.injectError = "تعذّر تشغيل الحاقن: ${e.message}"
+            false
+        }
+    }
+
+    private fun stopInjection() {
+        handler.removeCallbacks(injectTick)
+        if (testProviderActive) {
+            try { lm.setTestProviderEnabled(LocationManager.GPS_PROVIDER, false) } catch (_: Exception) { }
+            try { lm.removeTestProvider(LocationManager.GPS_PROVIDER) } catch (_: Exception) { }
+            testProviderActive = false
+        }
+    }
+
+    private val injectTick = object : Runnable {
+        override fun run() {
+            if (!started || !testProviderActive) return
+            val mode = Tracker.injectMode
+            if (mode != "berlin" && mode != "joystick" && mode != "teleport") {
+                stopInjection()
+                return
+            }
+            try {
+                val loc = Location(LocationManager.GPS_PROVIDER)
+                when (mode) {
+                    "berlin" -> {
+                        loc.latitude = 52.5200 + Random.nextDouble(-0.00001, 0.00001)
+                        loc.longitude = 13.4050 + Random.nextDouble(-0.00001, 0.00001)
+                        loc.altitude = 34.0
+                        loc.accuracy = 4.5f
+                        loc.speed = 0f
+                        loc.bearing = 0f
+                    }
+                    "joystick" -> {
+                        joyLat += 0.000055
+                        joyLng += 0.000065
+                        loc.latitude = joyLat
+                        loc.longitude = joyLng
+                        loc.altitude = 34.5 + Random.nextDouble(-0.4, 0.4)
+                        loc.accuracy = 4.2f + Random.nextFloat() * 2.4f
+                        loc.speed = 7.8f
+                        loc.bearing = 42f
+                    }
+                    "teleport" -> {
+                        val pts = arrayOf(
+                            Pair(50.1109, 8.6821),
+                            Pair(52.5200, 13.4050),
+                            Pair(48.8566, 2.3522)
+                        )
+                        val p = pts[teleportStep % pts.size]
+                        teleportStep++
+                        loc.latitude = p.first
+                        loc.longitude = p.second
+                        loc.altitude = 50.0
+                        loc.accuracy = 5.0f
+                        loc.speed = 0f
+                        loc.bearing = 0f
+                    }
+                }
+                loc.time = System.currentTimeMillis()
+                loc.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+                if (Build.VERSION.SDK_INT >= 26) {
+                    loc.bearingAccuracyDegrees = 5f
+                    loc.speedAccuracyMetersPerSecond = 0.5f
+                    loc.verticalAccuracyMeters = 4f
+                }
+                lm.setTestProviderLocation(LocationManager.GPS_PROVIDER, loc)
+            } catch (e: SecurityException) {
+                Tracker.injectError = "NEED_MOCK_PERMISSION"
+                Tracker.injectMode = ""
+                stopInjection()
+                Tracker.changed()
+                return
+            } catch (_: Exception) { }
+            val delay = if (mode == "teleport") 4000L else 1000L
+            handler.postDelayed(this, delay)
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -378,8 +520,11 @@ class TrackingService : Service(), SensorEventListener {
                     vpn = Tracker.vpn,
                     hasAccel = Tracker.hasAccel,
                     isMoving = Tracker.isMoving,
+                    wifiBssid = Tracker.wifiBssid,
+                    wifiStore = wifiStore,
+                    ignoreMock = Tracker.ignoreMockForTest,
                     nowElapsedMs = now,
-                    simMode = Tracker.simMode
+                    rfSim = Tracker.injectMode == "rf"
                 )
 
                 val (pollMs, recordGapMs) = adaptiveConfig(now)
@@ -398,7 +543,7 @@ class TrackingService : Service(), SensorEventListener {
     private fun readEnvironment() {
         Tracker.cells = try { readCells(tm) } catch (e: Exception) { emptyList() }
         Tracker.vpn = isVpn()
-        Tracker.wifiLine = wifiText()
+        readWifi()
     }
 
     private fun isVpn(): Boolean = try {
@@ -410,20 +555,27 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     @Suppress("DEPRECATION")
-    private fun wifiText(): String = try {
-        val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-        if (!wm.isWifiEnabled) {
-            "مغلق"
-        } else {
-            val i = wm.connectionInfo
-            val near = try { wm.scanResults.size } catch (e: SecurityException) { -1 }
-            val ssid = i?.ssid?.trim('"') ?: ""
-            val conn = if (i != null && i.networkId != -1)
-                "متصل بـ ${ssid} (${i.rssi} dBm)" else "غير متصل"
-            conn + if (near >= 0) " • قريبة: ${near}" else ""
+    private fun readWifi() {
+        try {
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            if (!wm.isWifiEnabled) {
+                Tracker.wifiLine = "مغلق"
+                Tracker.wifiBssid = ""
+            } else {
+                val i = wm.connectionInfo
+                val near = try { wm.scanResults.size } catch (e: SecurityException) { -1 }
+                val ssid = i?.ssid?.trim('"') ?: ""
+                val bssid = if (i != null && i.networkId != -1) (i.bssid ?: "") else ""
+                Tracker.wifiBssid = bssid
+                val conn = if (i != null && i.networkId != -1)
+                    "متصل بـ ${ssid} (${i.rssi} dBm)" else "غير متصل"
+                val bssidTag = if (wifiStore.isValidBssid(bssid)) " • BSSID $bssid" else ""
+                Tracker.wifiLine = conn + (if (near >= 0) " • قريبة: ${near}" else "") + bssidTag
+            }
+        } catch (e: Exception) {
+            Tracker.wifiLine = "غير متاح"
+            Tracker.wifiBssid = ""
         }
-    } catch (e: Exception) {
-        "غير متاح"
     }
 
     private fun refreshIp() {

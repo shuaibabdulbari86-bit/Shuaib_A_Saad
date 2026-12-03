@@ -1,5 +1,6 @@
 package com.example.locationlab
 
+import android.content.SharedPreferences
 import android.hardware.SensorManager
 import android.location.Location
 import java.text.SimpleDateFormat
@@ -94,6 +95,38 @@ object MccGeo {
     )
 
     fun find(mcc: String): CountryBox? = map[mcc.trim()]
+}
+
+class WifiAnchorStore(private val prefs: SharedPreferences) {
+    private val cache = HashMap<String, Pair<Double, Double>>()
+
+    fun isValidBssid(bssid: String): Boolean {
+        val b = bssid.trim().lowercase(Locale.US)
+        if (b.length < 11) return false
+        if (b == "02:00:00:00:00:00" || b == "00:00:00:00:00:00" || b.contains("unknown")) return false
+        return true
+    }
+
+    fun get(bssid: String): Pair<Double, Double>? {
+        val key = bssid.trim().lowercase(Locale.US)
+        if (!isValidBssid(key)) return null
+        cache[key]?.let { return it }
+        val raw = prefs.getString("bssid_$key", null) ?: return null
+        val parts = raw.split(",")
+        val lat = parts.getOrNull(0)?.toDoubleOrNull() ?: return null
+        val lng = parts.getOrNull(1)?.toDoubleOrNull() ?: return null
+        val pair = Pair(lat, lng)
+        cache[key] = pair
+        return pair
+    }
+
+    fun saveIfNew(bssid: String, lat: Double, lng: Double) {
+        val key = bssid.trim().lowercase(Locale.US)
+        if (!isValidBssid(key)) return
+        if (get(key) != null) return
+        cache[key] = Pair(lat, lng)
+        prefs.edit().putString("bssid_$key", "$lat,$lng").apply()
+    }
 }
 
 class KalmanFilter2D(private val qMoving: Float = 2.5f) {
@@ -276,59 +309,52 @@ class IntegrityEngine {
         vpn: Boolean,
         hasAccel: Boolean,
         isMoving: Boolean,
+        wifiBssid: String,
+        wifiStore: WifiAnchorStore,
+        ignoreMock: Boolean,
         nowElapsedMs: Long,
-        simMode: String = ""
+        rfSim: Boolean = false
     ): IntegrityReport {
-        val totalLayers = 9
+        val totalLayers = 10
         var failedLayers = 0
         var score = 100
         val reasons = ArrayList<String>()
         var regionHint = ""
 
-        val simActive = simMode.isNotEmpty()
-
-        // 1) فحص علامة الموقع الوهمي (Mock)
         val mockDetected = (gps != null && gps.mockFlag()) || (net != null && net.mockFlag())
         if (mockDetected) {
-            score -= 60
-            failedLayers++
-            reasons.add("طبقة 1 — موقع وهمي (Mock) مفعّل عبر خيارات المطور")
+            if (ignoreMock) {
+                reasons.add("ملاحظة اختبار — تم تجاهل علامة Mock (وضع المهاجم الخفي)")
+            } else {
+                score -= 60
+                failedLayers++
+                reasons.add("طبقة 1 — موقع وهمي (Mock) مفعّل عبر النظام")
+            }
         }
 
-        // 2) فحص القفزات المكانية المستحيلة فيزيائيًا
-        val jumpDetected = (lastJumpMs > 0L && nowElapsedMs - lastJumpMs < 60_000L) || simMode == "rf"
+        val jumpDetected = (lastJumpMs > 0L && nowElapsedMs - lastJumpMs < 60_000L) || rfSim
         if (jumpDetected) {
             score -= 25
             failedLayers++
-            reasons.add("طبقة 2 — قفزة مكانية مستحيلة فيزيائيًا (>430 كم/س)")
+            reasons.add("طبقة 2 — قفزة مكانية مستحيلة فيزيائيًا (أكبر من 430 كم/س)")
         }
 
-        // 3) التحقق المتقاطع مع كود دولة برج الجوال (MCC) — يكشف Fake GPS + VPN معًا
         val regCell = cells.firstOrNull { it.registered && it.mcc.length == 3 }
         val mccCountry = regCell?.let { MccGeo.find(it.mcc) }
-        val testLat = if (simMode == "coord") 50.1109 else gps?.latitude
-        val testLng = if (simMode == "coord") 8.6821 else gps?.longitude
-        if (mccCountry != null && testLat != null && testLng != null) {
-            if (!mccCountry.contains(testLat, testLng)) {
+        if (mccCountry != null && gps != null) {
+            if (!mccCountry.contains(gps.latitude, gps.longitude)) {
                 score -= 35
                 failedLayers++
                 regionHint = "الموقع الحقيقي المرجّح من برج الجوال: ${mccCountry.nameAr} (MCC ${regCell.mcc})"
                 reasons.add("طبقة 3 — تضارب جغرافي حاد: برج الجوال في ${mccCountry.nameAr} (MCC ${regCell.mcc}) بينما الـ GPS خارجها")
             }
-        } else if (simMode == "coord") {
-            score -= 35
-            failedLayers++
-            regionHint = "الموقع الحقيقي المرجّح من برج الجوال: اليمن (MCC 421)"
-            reasons.add("طبقة 3 — تضارب جغرافي حاد: برج الجوال في اليمن (MCC 421) بينما الـ GPS في ألمانيا")
         }
 
-        // 4) كشف المسار الوهمي (Joystick): الـ GPS يتحرك بينما حساس الحركة ثابت
-        val gpsSpeed = if (simMode == "joystick") 5.5f else (if (gps != null && gps.hasSpeed()) gps.speed else 0f)
-        val phoneStill = if (simMode == "joystick") true else (hasAccel && !isMoving)
+        val gpsSpeed = if (gps != null && gps.hasSpeed()) gps.speed else 0f
+        val phoneStill = hasAccel && !isMoving
         if (gpsSpeed >= 2.5f && phoneStill) {
             if (joystickSinceMs == 0L) joystickSinceMs = nowElapsedMs
-            val dur = nowElapsedMs - joystickSinceMs
-            if (dur >= 6000L || simMode == "joystick") {
+            if (nowElapsedMs - joystickSinceMs >= 5000L) {
                 score -= 25
                 failedLayers++
                 reasons.add(String.format(Locale.US, "طبقة 4 — تضارب حركي (Joystick): الـ GPS يسجّل %.0f كم/س بينما الجوال ثابت فيزيائيًا", gpsSpeed * 3.6f))
@@ -337,29 +363,23 @@ class IntegrityEngine {
             joystickSinceMs = 0L
         }
 
-        // 5) بصمة الإشارة المصطنعة (دقة أو ارتفاع ثابت بشكل مثالي غير طبيعي)
         val syntheticAcc = recentAcc.size >= 5 && (recentAcc.max() - recentAcc.min() == 0f)
         val syntheticAltZero = recentAlt.size >= 5 && recentAlt.all { abs(it) < 0.01 }
-        if (syntheticAcc || syntheticAltZero || simMode == "joystick") {
+        if (syntheticAcc || syntheticAltZero) {
             score -= 20
             failedLayers++
-            val detail = when {
-                syntheticAltZero -> "ارتفاع ثابت على 0.0 م"
-                syntheticAcc -> "دقة GPS متطابقة تمامًا دون أي تذبذب طبيعي"
-                else -> "نمط إحداثيات خطي مصطنع"
-            }
+            val detail = if (syntheticAltZero) "ارتفاع ثابت على 0.0 م" else "دقة GPS متطابقة تمامًا دون أي تذبذب طبيعي"
             reasons.add("طبقة 5 — بصمة إشارة مصطنعة ($detail)")
         }
 
-        // 6) تناقض رادار الأقمار (GPS دقيق مع 0 قمر مستخدم، أو تجانس C/N0 غير طبيعي في RF Spoofing)
         val usedSats = sats.filter { it.used && it.cn0 > 0f }
-        if (simMode == "rf") {
+        if (rfSim) {
             score -= 25
             failedLayers++
-            reasons.add("طبقة 6 — تجانس شاذ في قوة إشارة الأقمار (C/N0 متطابق — مؤشر تزييف لاسلكي RF)")
-        } else if (gps != null && gps.accuracy <= 15f && sats.isNotEmpty() && usedSats.isEmpty()) {
+            reasons.add("طبقة 6 — تجانس شاذ في قوة إشارة الأقمار (C/N0 متطابق — محاكاة RF)")
+        } else if (gps != null && gps.accuracy <= 15f && usedSats.isEmpty()) {
             if (zeroSatAccurateSinceMs == 0L) zeroSatAccurateSinceMs = nowElapsedMs
-            if (nowElapsedMs - zeroSatAccurateSinceMs >= 5000L) {
+            if (nowElapsedMs - zeroSatAccurateSinceMs >= 4000L) {
                 score -= 25
                 failedLayers++
                 reasons.add("طبقة 6 — تناقض الأقمار: قراءة GPS دقيقة (±${gps.accuracy.toInt()} م) مع 0 قمر مستخدم فعليًا")
@@ -377,7 +397,6 @@ class IntegrityEngine {
             }
         }
 
-        // 7) تباعد GPS عن موقع الشبكة (Network)
         if (gps != null && net != null) {
             val gap = gps.distanceTo(net)
             val allowed = maxOf(500f, (gps.accuracy + net.accuracy) * 2f)
@@ -390,13 +409,8 @@ class IntegrityEngine {
                 failedLayers++
                 reasons.add("طبقة 7 — اختلاف ملحوظ بين GPS والشبكة (${fmtDist(gap)})")
             }
-        } else if (simMode == "coord") {
-            score -= 20
-            failedLayers++
-            reasons.add("طبقة 7 — تباعد كبير بين GPS الوهمي وموقع الشبكة الحقيقي")
         }
 
-        // 8) فحص ساعة القمر الصناعي مقابل ساعة النظام (كشف تزييف الساعة)
         if (gps != null && gps.time > 1_500_000_000_000L) {
             val ageMs = Tracker.ageSec(gps) * 1000L
             val skewMs = abs((System.currentTimeMillis() - ageMs) - gps.time)
@@ -407,7 +421,6 @@ class IntegrityEngine {
             }
         }
 
-        // 9) فحص المنطقة الزمنية للـ IP وحالة الـ VPN
         if (ip != null && ip.timezone.isNotEmpty()) {
             val localTz = TimeZone.getDefault().id
             if (vpn) {
@@ -419,6 +432,30 @@ class IntegrityEngine {
             }
         }
 
+        if (wifiStore.isValidBssid(wifiBssid)) {
+            val anchor = wifiStore.get(wifiBssid)
+            if (anchor == null) {
+                val trustedRef = when {
+                    gps != null && !gps.mockFlag() && failedLayers == 0 -> Pair(gps.latitude, gps.longitude)
+                    net != null && !net.mockFlag() -> Pair(net.latitude, net.longitude)
+                    else -> null
+                }
+                if (trustedRef != null) {
+                    wifiStore.saveIfNew(wifiBssid, trustedRef.first, trustedRef.second)
+                }
+            } else if (gps != null) {
+                val d = meters(anchor.first, anchor.second, gps.latitude, gps.longitude)
+                if (d > 500f) {
+                    score -= 35
+                    failedLayers++
+                    reasons.add("طبقة 10 — تضارب بصمة الواي فاي (BSSID): ما زلت متصلًا بنفس الراوتر بينما الـ GPS قفز ${fmtDist(d)}")
+                    if (regionHint.isEmpty()) {
+                        regionHint = "بصمة الواي فاي ($wifiBssid) تثبت أنك لم تغادر موقعك الحقيقي (فرق ${fmtDist(d)})"
+                    }
+                }
+            }
+        }
+
         val clamped = score.coerceIn(0, 100)
         val level = when {
             clamped >= 85 -> "موثوق"
@@ -427,17 +464,16 @@ class IntegrityEngine {
         }
 
         if (reasons.isEmpty()) {
-            reasons.add("جميع الطبقات الـ 9 متطابقة وسليمة")
+            reasons.add("جميع الطبقات الـ 10 متطابقة وسليمة")
         }
 
-        // تسجيل الحوادث الأمنية الجديدة (بدون تكرار مزعج خلال 30 ثانية)
         if (clamped < 85) {
             val sev = if (clamped < 60) "خطر" else "تحذير"
             for (r in reasons) {
                 if (r.startsWith("ملاحظة")) continue
-                val key = (if (simActive) "[محاكاة] " else "") + r
+                val key = (if (rfSim) "[محاكاة RF] " else "") + r
                 val lastAt = lastLoggedAt[key] ?: 0L
-                if (nowElapsedMs - lastAt >= 30_000L) {
+                if (nowElapsedMs - lastAt >= 20_000L) {
                     lastLoggedAt[key] = nowElapsedMs
                     Tracker.addSecurityEvent(SecurityEvent(System.currentTimeMillis(), sev, key))
                 }
@@ -451,7 +487,7 @@ class IntegrityEngine {
             passedLayers = (totalLayers - failedLayers).coerceIn(0, totalLayers),
             totalLayers = totalLayers,
             realRegionHint = regionHint,
-            simulated = simActive
+            simulated = rfSim
         )
     }
 }

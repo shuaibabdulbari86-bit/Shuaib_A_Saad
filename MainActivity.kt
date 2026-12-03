@@ -69,7 +69,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var integrityBadge: TextView
     private lateinit var integrityMeta: TextView
     private lateinit var integrityText: TextView
-    private lateinit var simBtn: Button
+    private lateinit var stealthBox: CheckBox
+    private lateinit var injectBtn: Button
     private lateinit var auditBtn: Button
     private lateinit var sensorSummary: TextView
     private lateinit var skyplot: SkyplotView
@@ -85,7 +86,7 @@ class MainActivity : AppCompatActivity() {
 
     private var askedNotif = false
     private var autoBoxRef: CheckBox? = null
-    private var mapSession = -1L      // -1 كل السجل، -2 آخر جلسة، -3 مقارنة حية، >=0 رقم الجلسة
+    private var mapSession = -1L
     private var gpxSession = -1L
     private var showingChart = false
     private var settingsOpen = false
@@ -267,7 +268,6 @@ class MainActivity : AppCompatActivity() {
         tabBtns = btns
         barWrap.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // ---- بطاقة التحكم الرئيسية
         val heroCard = card()
         val topRow = LinearLayout(this)
         topRow.orientation = LinearLayout.HORIZONTAL
@@ -303,13 +303,12 @@ class MainActivity : AppCompatActivity() {
         metricsRow.addView(m3Box, weighted())
         heroCard.addView(metricsRow)
 
-        // ---- بطاقة درع الحماية وكشف التزييف v2
         val integrityCard = card()
         val intTop = LinearLayout(this)
         intTop.orientation = LinearLayout.HORIZONTAL
         intTop.gravity = Gravity.CENTER_VERTICAL
         val intTitle = TextView(this)
-        intTitle.text = "درع الحماية وكشف التزييف (9 طبقات)"
+        intTitle.text = "درع الحماية وكشف التزييف (10 طبقات)"
         intTitle.textSize = 14f
         intTitle.setTypeface(null, Typeface.BOLD)
         intTitle.setTextColor(cText())
@@ -327,23 +326,35 @@ class MainActivity : AppCompatActivity() {
         integrityCard.addView(integrityMeta)
 
         integrityText = bodyText()
-        integrityText.setPadding(0, dp(4), 0, dp(10))
+        integrityText.setPadding(0, dp(4), 0, dp(6))
         integrityCard.addView(integrityText)
 
-        val secBtnRow = LinearLayout(this)
-        auditBtn = smallBtn("سجل الحوادث (0)") { showSecurityLog() }
-        simBtn = smallBtn("محاكي هجوم") { showSimulatorDialog() }
-        secBtnRow.addView(auditBtn, weighted(6))
-        secBtnRow.addView(simBtn, weighted())
-        integrityCard.addView(secBtnRow)
+        stealthBox = CheckBox(this)
+        stealthBox.text = "وضع المهاجم الخفي (تجاهل علامة Mock لاختبار الطبقات 2–10)"
+        stealthBox.textSize = 12f
+        stealthBox.setTextColor(cSub())
+        stealthBox.isChecked = Tracker.ignoreMockForTest
+        stealthBox.setOnCheckedChangeListener { _, checked ->
+            Tracker.ignoreMockForTest = checked
+            Tracker.service?.refreshNow()
+            render()
+        }
+        integrityCard.addView(stealthBox)
 
-        // ---- بطاقة الموقع ودمج الحساسات
+        val secBtnRow = LinearLayout(this)
+        val secLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        secLp.topMargin = dp(6)
+        auditBtn = smallBtn("سجل الحوادث (0)") { showSecurityLog() }
+        injectBtn = smallBtn("حاقن اختبار حي") { showInjectorDialog() }
+        secBtnRow.addView(auditBtn, weighted(6))
+        secBtnRow.addView(injectBtn, weighted())
+        integrityCard.addView(secBtnRow, secLp)
+
         val posCard = card()
         posCard.addView(cardTitle("الموقع ودمج الحساسات (Kalman + Motion)"))
         sensorSummary = bodyText()
         posCard.addView(sensorSummary)
 
-        // ---- بطاقة رادار الأقمار
         val skyCard = card()
         skyCard.addView(cardTitle("رادار الأقمار الصناعية (Skyplot)"))
         skyInfo = bodyText()
@@ -352,19 +363,16 @@ class MainActivity : AppCompatActivity() {
         skyCard.addView(skyInfo)
         skyCard.addView(skyplot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
 
-        // ---- بطاقة الشبكة والـ VPN
         val netCard = card()
-        netCard.addView(cardTitle("الشبكة والـ IP وفحص الـ VPN"))
+        netCard.addView(cardTitle("الشبكة والـ IP وبصمة الواي فاي"))
         netInfo = bodyText()
         netCard.addView(netInfo)
 
-        // ---- بطاقة أبراج الجوال
         val cellCard = card()
         cellCard.addView(cardTitle("أبراج الجوال (★ = البرج المتصل)"))
         cellInfo = bodyText()
         cellCard.addView(cellInfo)
 
-        // ---- بطاقة الإعدادات والتحديثات
         val settingsCard = card()
         settingsToggle = pillBtn("الإعدادات والتحديثات ▾", if (isDark()) 0xFF252E3B.toInt() else 0xFFE2E8F0.toInt(), cText()) {
             settingsOpen = !settingsOpen
@@ -477,7 +485,6 @@ class MainActivity : AppCompatActivity() {
         liveView.setBackgroundColor(cBg())
         liveView.addView(liveCol)
 
-        // ---- تبويب السجل
         val histActionsCard = card()
         val exportRow = LinearLayout(this)
         exportRow.addView(smallBtn("تصدير CSV") { csvLauncher.launch("location_history.csv") }, weighted(6))
@@ -505,7 +512,6 @@ class MainActivity : AppCompatActivity() {
         histView.setBackgroundColor(cBg())
         histView.addView(histCol)
 
-        // ---- تبويب الخريطة
         mapView = WebView(this)
         mapView.settings.javaScriptEnabled = true
         mapView.settings.domStorageEnabled = true
@@ -525,7 +531,6 @@ class MainActivity : AppCompatActivity() {
         mapBox.addView(mapLabel)
         mapBox.addView(mapView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // ---- شاشة الرسوم البيانية
         val chartTopBar = LinearLayout(this)
         chartTopBar.orientation = LinearLayout.HORIZONTAL
         chartTopBar.gravity = Gravity.CENTER_VERTICAL
@@ -624,25 +629,49 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showSimulatorDialog() {
-        val modes = arrayOf(
-            "إيقاف المحاكاة (الوضع الحقيقي)",
-            "محاكاة هجوم منسّق (Fake GPS + VPN في ألمانيا)",
-            "محاكاة مسار وهمي (Joystick والجوال ثابت)",
-            "محاكاة تشويش لاسلكي (RF Spoofing + قفزة)"
-        )
-        val keys = arrayOf("", "coord", "joystick", "rf")
-        val current = keys.indexOf(Tracker.simMode).coerceAtLeast(0)
+    private fun openDevOptions() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun showMockSetupDialog() {
         AlertDialog.Builder(this)
-            .setTitle("محاكي الهجمات (لاختبار درع الحماية)")
+            .setTitle("تفعيل الحاقن الحي")
+            .setMessage("لتشغيل الحقن الحقيقي على مستوى النظام (ليخدع خرائط جوجل أيضًا)، افتح خيارات المطور ← «تحديد تطبيق الموقع الوهمي» واختر Location Lab.")
+            .setPositiveButton("فتح خيارات المطور") { _, _ -> openDevOptions() }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showInjectorDialog() {
+        if (!Tracker.running) {
+            toast("شغّل التتبع أولًا لتجربة الحاقن الحي.")
+            return
+        }
+        val modes = arrayOf(
+            "إيقاف الحقن (الوضع الحقيقي)",
+            "حقن حي: برلين، ألمانيا (ينقل خرائط جوجل فعليًا)",
+            "حقن حي: مسار متحرك Joystick (28 كم/س في ألمانيا)",
+            "حقن حي: قفزات Teleport (فرانكفورت ← برلين ← باريس)",
+            "محاكاة تشويش لاسلكي (RF Spoofing — إشارة أقمار شاذة)"
+        )
+        val keys = arrayOf("", "berlin", "joystick", "teleport", "rf")
+        val current = keys.indexOf(Tracker.injectMode).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("مختبر الاختراق الحي (Red-Team Injector)")
             .setSingleChoiceItems(modes, current) { dialog, which ->
-                Tracker.simMode = keys[which]
-                Tracker.service?.refreshNow()
-                render()
-                if (Tracker.simMode.isNotEmpty() && !Tracker.running) {
-                    toast("شغّل التتبع لرؤية المحاكاة حيّة.")
-                }
+                Tracker.injectMode = keys[which]
+                val ok = Tracker.service?.syncInjector() ?: true
                 dialog.dismiss()
+                if (!ok && Tracker.injectError == "NEED_MOCK_PERMISSION") {
+                    showMockSetupDialog()
+                } else if (Tracker.injectMode.isNotEmpty() && Tracker.injectMode != "rf") {
+                    toast("تم تفعيل الحقن الحي — افتح خرائط جوجل لترى موقعك ينتقل لألمانيا!")
+                }
+                render()
             }
             .setNegativeButton("إلغاء", null)
             .show()
@@ -787,12 +816,15 @@ class MainActivity : AppCompatActivity() {
         integrityBadge.background = roundedBg(iBg, 0, 20)
 
         val metaSb = StringBuilder("${rlm}الطبقات السليمة: ${ir.passedLayers} من ${ir.totalLayers}")
-        if (ir.simulated) metaSb.append("  •  ⚠ وضع محاكاة اختبار")
+        if (t.injectMode.isNotEmpty()) {
+            val tag = if (t.injectMode == "rf") "محاكاة RF" else "حقن حي نشط"
+            metaSb.append("  •  ⚠ $tag")
+        }
         if (ir.realRegionHint.isNotEmpty()) metaSb.append("\n${rlm}★ ${ir.realRegionHint}")
         integrityMeta.text = metaSb.toString()
         integrityText.text = ir.reasons.joinToString("\n") { "${rlm}• ${it}" }
         auditBtn.text = "سجل الحوادث (${t.securityLog.size})"
-        simBtn.text = if (t.simMode.isEmpty()) "محاكي هجوم" else "إيقاف المحاكاة ●"
+        injectBtn.text = if (t.injectMode.isEmpty()) "حاقن اختبار حي" else "إيقاف الحقن ●"
 
         val gps = t.last[gpsP]
         val net = t.last[netP]
