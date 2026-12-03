@@ -140,7 +140,7 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.satsList = emptyList()
         Tracker.hasAccel = false; Tracker.isMoving = true; Tracker.motionLevel = 0f
         Tracker.hasBaro = false; Tracker.baroDelta = 0f
-        Tracker.integrity = IntegrityReport(100, "موثوق", listOf("جارٍ فحص المصادر..."))
+        Tracker.integrity = IntegrityReport(100, "موثوق", listOf("جارٍ فحص الطبقات الـ 9..."), 9, 9)
         Tracker.adaptiveMode = if (adaptiveEnabled()) "تكيفي: نشط" else "يدوي ثابت"
         Tracker.session = db.nextSession()
         Tracker.sessionStart = System.currentTimeMillis()
@@ -267,7 +267,7 @@ class TrackingService : Service(), SensorEventListener {
                     }
                     lastBearing = l.bearing
                 }
-                integrityEngine.onGpsFix(l.latitude, l.longitude, now)
+                integrityEngine.onGpsFix(l, now)
                 val still = motion.hasData && !motion.isMoving(now)
                 Tracker.filteredFix = kalman.process(l.latitude, l.longitude, l.accuracy, System.currentTimeMillis(), still)
             }
@@ -370,12 +370,16 @@ class TrackingService : Service(), SensorEventListener {
                 if (now - lastIpAt >= ipGap) refreshIp()
 
                 Tracker.integrity = integrityEngine.evaluate(
-                    fresh(LocationManager.GPS_PROVIDER),
-                    fresh(LocationManager.NETWORK_PROVIDER),
-                    Tracker.satsList,
-                    Tracker.ip,
-                    Tracker.vpn,
-                    now
+                    gps = fresh(LocationManager.GPS_PROVIDER),
+                    net = fresh(LocationManager.NETWORK_PROVIDER),
+                    sats = Tracker.satsList,
+                    cells = Tracker.cells,
+                    ip = Tracker.ip,
+                    vpn = Tracker.vpn,
+                    hasAccel = Tracker.hasAccel,
+                    isMoving = Tracker.isMoving,
+                    nowElapsedMs = now,
+                    simMode = Tracker.simMode
                 )
 
                 val (pollMs, recordGapMs) = adaptiveConfig(now)
@@ -624,8 +628,8 @@ class TrackingService : Service(), SensorEventListener {
             n != null -> String.format(Locale.US, "Network ±%.0f م", n.accuracy)
             else -> "بحث عن إشارة"
         }
-        val score = Tracker.integrity.score
-        val text = "${src} • ثقة ${score}% • ${Tracker.satsUsed} قمر • ${fmtDist(Tracker.sessionDist)}"
+        val ir = Tracker.integrity
+        val text = "${src} • ثقة ${ir.score}% (${ir.level}) • ${Tracker.satsUsed} قمر • ${fmtDist(Tracker.sessionDist)}"
         if (text == lastNotifText) return
         lastNotifText = text
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))

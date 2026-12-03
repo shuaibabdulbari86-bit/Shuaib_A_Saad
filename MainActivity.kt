@@ -67,7 +67,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricDist: TextView
     private lateinit var metricSpd: TextView
     private lateinit var integrityBadge: TextView
+    private lateinit var integrityMeta: TextView
     private lateinit var integrityText: TextView
+    private lateinit var simBtn: Button
+    private lateinit var auditBtn: Button
     private lateinit var sensorSummary: TextView
     private lateinit var skyplot: SkyplotView
     private lateinit var skyInfo: TextView
@@ -300,14 +303,14 @@ class MainActivity : AppCompatActivity() {
         metricsRow.addView(m3Box, weighted())
         heroCard.addView(metricsRow)
 
-        // ---- بطاقة موثوقية الموقع وكشف التشويش
+        // ---- بطاقة درع الحماية وكشف التزييف v2
         val integrityCard = card()
         val intTop = LinearLayout(this)
         intTop.orientation = LinearLayout.HORIZONTAL
         intTop.gravity = Gravity.CENTER_VERTICAL
         val intTitle = TextView(this)
-        intTitle.text = "موثوقية الموقع وكشف التشويش"
-        intTitle.textSize = 14.5f
+        intTitle.text = "درع الحماية وكشف التزييف (9 طبقات)"
+        intTitle.textSize = 14f
         intTitle.setTypeface(null, Typeface.BOLD)
         intTitle.setTextColor(cText())
         integrityBadge = TextView(this)
@@ -317,9 +320,22 @@ class MainActivity : AppCompatActivity() {
         intTop.addView(intTitle, weighted())
         intTop.addView(integrityBadge)
         integrityCard.addView(intTop)
+
+        integrityMeta = bodyText()
+        integrityMeta.textSize = 12f
+        integrityMeta.setPadding(0, dp(6), 0, dp(2))
+        integrityCard.addView(integrityMeta)
+
         integrityText = bodyText()
-        integrityText.setPadding(0, dp(8), 0, 0)
+        integrityText.setPadding(0, dp(4), 0, dp(10))
         integrityCard.addView(integrityText)
+
+        val secBtnRow = LinearLayout(this)
+        auditBtn = smallBtn("سجل الحوادث (0)") { showSecurityLog() }
+        simBtn = smallBtn("محاكي هجوم") { showSimulatorDialog() }
+        secBtnRow.addView(auditBtn, weighted(6))
+        secBtnRow.addView(simBtn, weighted())
+        integrityCard.addView(secBtnRow)
 
         // ---- بطاقة الموقع ودمج الحساسات
         val posCard = card()
@@ -591,6 +607,47 @@ class MainActivity : AppCompatActivity() {
         Updater.check(this, silentIfUpToDate = true)
     }
 
+    private fun showSecurityLog() {
+        val msg = if (Tracker.securityLog.isEmpty()) {
+            "لم تُرصد أي محاولات تزييف أو تشويش حتى الآن."
+        } else {
+            Tracker.securityLog.joinToString("\n\n") { it.format() }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("سجل الحوادث الأمنية")
+            .setMessage(msg)
+            .setPositiveButton("إغلاق", null)
+            .setNeutralButton("مسح السجل") { _, _ ->
+                Tracker.securityLog.clear()
+                render()
+            }
+            .show()
+    }
+
+    private fun showSimulatorDialog() {
+        val modes = arrayOf(
+            "إيقاف المحاكاة (الوضع الحقيقي)",
+            "محاكاة هجوم منسّق (Fake GPS + VPN في ألمانيا)",
+            "محاكاة مسار وهمي (Joystick والجوال ثابت)",
+            "محاكاة تشويش لاسلكي (RF Spoofing + قفزة)"
+        )
+        val keys = arrayOf("", "coord", "joystick", "rf")
+        val current = keys.indexOf(Tracker.simMode).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("محاكي الهجمات (لاختبار درع الحماية)")
+            .setSingleChoiceItems(modes, current) { dialog, which ->
+                Tracker.simMode = keys[which]
+                Tracker.service?.refreshNow()
+                render()
+                if (Tracker.simMode.isNotEmpty() && !Tracker.running) {
+                    toast("شغّل التتبع لرؤية المحاكاة حيّة.")
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun confirm(msg: String, onYes: () -> Unit) {
         AlertDialog.Builder(this)
             .setMessage(msg)
@@ -728,7 +785,14 @@ class MainActivity : AppCompatActivity() {
         integrityBadge.text = "${ir.score}% • ${ir.level}"
         integrityBadge.setTextColor(iColor)
         integrityBadge.background = roundedBg(iBg, 0, 20)
+
+        val metaSb = StringBuilder("${rlm}الطبقات السليمة: ${ir.passedLayers} من ${ir.totalLayers}")
+        if (ir.simulated) metaSb.append("  •  ⚠ وضع محاكاة اختبار")
+        if (ir.realRegionHint.isNotEmpty()) metaSb.append("\n${rlm}★ ${ir.realRegionHint}")
+        integrityMeta.text = metaSb.toString()
         integrityText.text = ir.reasons.joinToString("\n") { "${rlm}• ${it}" }
+        auditBtn.text = "سجل الحوادث (${t.securityLog.size})"
+        simBtn.text = if (t.simMode.isEmpty()) "محاكي هجوم" else "إيقاف المحاكاة ●"
 
         val gps = t.last[gpsP]
         val net = t.last[netP]
@@ -1145,16 +1209,17 @@ class MainActivity : AppCompatActivity() {
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
 <style>html,body,#m{height:100%;margin:0}
 .box{position:absolute;z-index:999;left:8px;right:8px;background:#fff;color:#222;padding:8px 10px;border-radius:8px;font:13px sans-serif;direction:rtl}
-#e{top:8px;display:none}#lg{bottom:18px}
-#ipbtn{position:absolute;z-index:999;top:8px;right:8px;font:13px sans-serif;padding:6px 10px;border:0;border-radius:8px;background:#9333ea;color:#fff;display:none}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-left:4px}</style>
+#e{top:8px;display:none}#lg{bottom:18px;display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
+.item{display:inline-flex;align-items:center;gap:5px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%}
+#ipbtn{position:absolute;z-index:999;top:8px;right:8px;font:13px sans-serif;padding:6px 10px;border:0;border-radius:8px;background:#9333ea;color:#fff;display:none}</style>
 </head><body><div id="e" class="box"></div><div id="m"></div>
 <button id="ipbtn">إظهار موقع الـ IP</button>
 <div id="lg" class="box">
-<span class="dot" style="background:#2563eb"></span>GPS &nbsp;
-<span class="dot" style="background:#d97706"></span>Network &nbsp;
-<span class="dot" style="background:#64748b"></span>برج الجوال &nbsp;
-<span class="dot" style="background:#9333ea"></span>الـ IP
+<span class="item"><span class="dot" style="background:#2563eb"></span><span>GPS</span></span>
+<span class="item"><span class="dot" style="background:#d97706"></span><span>Network</span></span>
+<span class="item"><span class="dot" style="background:#64748b"></span><span>برج الجوال</span></span>
+<span class="item"><span class="dot" style="background:#9333ea"></span><span>الـ IP</span></span>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
 <script>

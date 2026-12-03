@@ -23,7 +23,9 @@ object Tracker {
     var hasBaro = false
     var baroDelta = 0f
 
-    var integrity = IntegrityReport(100, "موثوق", listOf("بانتظار بدء التتبع"))
+    var integrity = IntegrityReport(100, "موثوق", listOf("بانتظار بدء التتبع"), 9, 9)
+    var simMode = "" // "" = حقيقي، "coord" = هجوم منسق، "joystick" = مسار وهمي، "rf" = تشويش لاسلكي
+    val securityLog = ArrayList<SecurityEvent>()
     var adaptiveMode = "تكيفي: جاهز"
 
     var ip: IpInfo? = null
@@ -47,6 +49,11 @@ object Tracker {
     var startElapsed = 0L
     var firstGpsSec = -1
     var lastError = ""
+
+    fun addSecurityEvent(e: SecurityEvent) {
+        securityLog.add(0, e)
+        if (securityLog.size > 50) securityLog.removeAt(securityLog.lastIndex)
+    }
 
     fun changed() { onChange?.invoke() }
 
