@@ -72,8 +72,8 @@ jobs:
                   applicationId = "com.example.locationlab"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 6
-                  versionName = "4.2"
+                  versionCode = 7
+                  versionName = "4.3"
               }
               signingConfigs {
                   getByName("debug") {
@@ -118,7 +118,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.2
-          name: Location Lab v4.2
-          body: "الإصدار 4.2 — محرك الموثوقية وكشف التشويش، التتبع التكيفي الذكي، محلل الرحلة، خريطة المقارنة الحية، والتحديث التلقائي من داخل التطبيق."
+          tag_name: v4.3
+          name: Location Lab v4.3
+          body: "الإصدار 4.3 — درع الحماية المتقدم بـ 9 طبقات لكشف التزييف (MCC الأبراج، كشف Joystick، بصمة الإشارة المصطنعة، تناقض الأقمار والساعة)، سجل الحوادث الأمنية، ومحاكي هجمات داخلي."
           files: app/build/outputs/apk/debug/app-debug.apk
