@@ -26,7 +26,9 @@ object Tracker {
     var integrity = IntegrityReport(100, "موثوق", listOf("بانتظار بدء التتبع"), 10, 10)
     var injectMode = ""
     var injectError = ""
+    var injectProvidersCount = 0
     var ignoreMockForTest = false
+    var proxyConfig = ProxyConfig()
     val securityLog = ArrayList<SecurityEvent>()
     var adaptiveMode = "تكيفي: جاهز"
 

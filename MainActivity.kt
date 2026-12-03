@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var integrityText: TextView
     private lateinit var stealthBox: CheckBox
     private lateinit var injectBtn: Button
+    private lateinit var proxyBtn: Button
     private lateinit var auditBtn: Button
     private lateinit var sensorSummary: TextView
     private lateinit var skyplot: SkyplotView
@@ -245,6 +246,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         db = Db.get(this)
         prefs = getSharedPreferences("lab", MODE_PRIVATE)
+        Tracker.proxyConfig = ProxyConfig.load(prefs)
 
         val barWrap = LinearLayout(this)
         barWrap.setPadding(dp(12), dp(10), dp(12), dp(8))
@@ -344,10 +346,12 @@ class MainActivity : AppCompatActivity() {
         val secBtnRow = LinearLayout(this)
         val secLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         secLp.topMargin = dp(6)
-        auditBtn = smallBtn("سجل الحوادث (0)") { showSecurityLog() }
-        injectBtn = smallBtn("حاقن اختبار حي") { showInjectorDialog() }
+        auditBtn = smallBtn("الحوادث (0)") { showSecurityLog() }
+        injectBtn = smallBtn("تثبيت وحقن") { showInjectorDialog() }
+        proxyBtn = smallBtn("بروكسي داخلي") { showProxyDialog() }
         secBtnRow.addView(auditBtn, weighted(6))
-        secBtnRow.addView(injectBtn, weighted())
+        secBtnRow.addView(injectBtn, weighted(6))
+        secBtnRow.addView(proxyBtn, weighted())
         integrityCard.addView(secBtnRow, secLp)
 
         val posCard = card()
@@ -364,7 +368,7 @@ class MainActivity : AppCompatActivity() {
         skyCard.addView(skyplot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)))
 
         val netCard = card()
-        netCard.addView(cardTitle("الشبكة والـ IP وبصمة الواي فاي"))
+        netCard.addView(cardTitle("الشبكة والـ IP والبروكسي وبصمة الواي فاي"))
         netInfo = bodyText()
         netCard.addView(netInfo)
 
@@ -629,6 +633,100 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showProxyDialog() {
+        val cur = ProxyConfig.load(prefs)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(18), dp(12), dp(18), dp(8))
+
+        val enableBox = CheckBox(this)
+        enableBox.text = "تفعيل البروكسي الداخلي (لتوجيه IP التطبيق)"
+        enableBox.isChecked = cur.enabled
+
+        val types = listOf("HTTP", "SOCKS5")
+        val typeSpin = Spinner(this)
+        typeSpin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, types)
+        typeSpin.setSelection(if (cur.type.equals("SOCKS5", ignoreCase = true)) 1 else 0)
+
+        val hostEdit = EditText(this)
+        hostEdit.hint = "عنوان الخادم (مثال: 185.10.20.30)"
+        hostEdit.setSingleLine()
+        hostEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        hostEdit.setText(cur.host)
+
+        val portEdit = EditText(this)
+        portEdit.hint = "المنفذ (مثال: 8080 أو 1080)"
+        portEdit.setSingleLine()
+        portEdit.inputType = InputType.TYPE_CLASS_NUMBER
+        portEdit.setText(if (cur.port > 0) cur.port.toString() else "")
+
+        val userEdit = EditText(this)
+        userEdit.hint = "اسم المستخدم (اختياري)"
+        userEdit.setSingleLine()
+        userEdit.setText(cur.user)
+
+        val passEdit = EditText(this)
+        passEdit.hint = "كلمة المرور (اختياري)"
+        passEdit.setSingleLine()
+        passEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        passEdit.setText(cur.pass)
+
+        val testResult = bodyText()
+        testResult.setPadding(0, dp(8), 0, dp(4))
+        testResult.text = "يغيّر البروكسي الداخلي عنوان الـ IP داخل التطبيق فورًا بدون VPN."
+
+        fun readForm() = ProxyConfig(
+            enabled = enableBox.isChecked,
+            type = types[typeSpin.selectedItemPosition],
+            host = hostEdit.text.toString().trim(),
+            port = portEdit.text.toString().trim().toIntOrNull() ?: 0,
+            user = userEdit.text.toString().trim(),
+            pass = passEdit.text.toString()
+        )
+
+        val testBtn = smallBtn("اختبار اتصال البروكسي الآن") {
+            val cfg = readForm()
+            testResult.text = "جارٍ اختبار البروكسي..."
+            Thread {
+                val (_, msg) = ProxyClient.test(cfg)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) testResult.text = msg
+                }
+            }.start()
+        }
+        val testLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        testLp.topMargin = dp(8)
+
+        box.addView(enableBox)
+        box.addView(label("نوع البروكسي"))
+        box.addView(typeSpin)
+        box.addView(label("الخادم والمنفذ"))
+        box.addView(hostEdit)
+        box.addView(portEdit)
+        box.addView(label("بيانات الدخول (إن وُجدت)"))
+        box.addView(userEdit)
+        box.addView(passEdit)
+        box.addView(testBtn, testLp)
+        box.addView(testResult)
+
+        val scroll = ScrollView(this)
+        scroll.addView(box)
+
+        AlertDialog.Builder(this)
+            .setTitle("إعداد البروكسي الداخلي")
+            .setView(scroll)
+            .setPositiveButton("حفظ وتطبيق") { _, _ ->
+                val cfg = readForm()
+                ProxyConfig.save(prefs, cfg)
+                Tracker.proxyConfig = cfg
+                Tracker.service?.refreshIpNow()
+                toast(if (cfg.isReady) "تم تفعيل البروكسي وتحديث الـ IP" else "تم حفظ إعدادات البروكسي")
+                render()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
     private fun openDevOptions() {
         try {
             startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
@@ -639,8 +737,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMockSetupDialog() {
         AlertDialog.Builder(this)
-            .setTitle("تفعيل الحاقن الحي")
-            .setMessage("لتشغيل الحقن الحقيقي على مستوى النظام (ليخدع خرائط جوجل أيضًا)، افتح خيارات المطور ← «تحديد تطبيق الموقع الوهمي» واختر Location Lab.")
+            .setTitle("تفعيل الحاقن الثلاثي")
+            .setMessage("لتشغيل تثبيت الموقع على مستوى النظام (ليخدع خرائط جوجل بدون ارتداد)، افتح خيارات المطور ← «تحديد تطبيق الموقع الوهمي» واختر Location Lab.")
             .setPositiveButton("فتح خيارات المطور") { _, _ -> openDevOptions() }
             .setNegativeButton("إلغاء", null)
             .show()
@@ -648,28 +746,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun showInjectorDialog() {
         if (!Tracker.running) {
-            toast("شغّل التتبع أولًا لتجربة الحاقن الحي.")
+            toast("شغّل التتبع أولًا لتجربة التثبيت والحقن الحي.")
             return
         }
         val modes = arrayOf(
             "إيقاف الحقن (الوضع الحقيقي)",
-            "حقن حي: برلين، ألمانيا (ينقل خرائط جوجل فعليًا)",
-            "حقن حي: مسار متحرك Joystick (28 كم/س في ألمانيا)",
-            "حقن حي: قفزات Teleport (فرانكفورت ← برلين ← باريس)",
-            "محاكاة تشويش لاسلكي (RF Spoofing — إشارة أقمار شاذة)"
+            "تمويه كامل بضغطة زر: برلين ثابت + تفعيل البروكسي",
+            "حقن ثلاثي ثابت: برلين، ألمانيا (بدون ارتداد)",
+            "حقن ثلاثي: مسار متحرك Joystick (28 كم/س)",
+            "حقن ثلاثي: قفزات Teleport (فرانكفورت ← برلين ← باريس)",
+            "محاكاة تشويش لاسلكي (RF Spoofing)"
         )
-        val keys = arrayOf("", "berlin", "joystick", "teleport", "rf")
+        val keys = arrayOf("", "combo", "berlin", "joystick", "teleport", "rf")
         val current = keys.indexOf(Tracker.injectMode).coerceAtLeast(0)
         AlertDialog.Builder(this)
-            .setTitle("مختبر الاختراق الحي (Red-Team Injector)")
+            .setTitle("مختبر التثبيت والحقن الثلاثي")
             .setSingleChoiceItems(modes, current) { dialog, which ->
-                Tracker.injectMode = keys[which]
+                val picked = keys[which]
+                if (picked == "combo") {
+                    val cfg = ProxyConfig.load(prefs)
+                    if (cfg.host.isBlank() || cfg.port !in 1..65535) {
+                        dialog.dismiss()
+                        toast("أدخل عنوان البروكسي ومنفذه أولًا من زر «بروكسي داخلي».")
+                        showProxyDialog()
+                        return@setSingleChoiceItems
+                    }
+                    val enabledCfg = cfg.copy(enabled = true)
+                    ProxyConfig.save(prefs, enabledCfg)
+                    Tracker.proxyConfig = enabledCfg
+                    Tracker.service?.refreshIpNow()
+                    Tracker.injectMode = "berlin"
+                } else {
+                    Tracker.injectMode = picked
+                }
                 val ok = Tracker.service?.syncInjector() ?: true
                 dialog.dismiss()
                 if (!ok && Tracker.injectError == "NEED_MOCK_PERMISSION") {
                     showMockSetupDialog()
                 } else if (Tracker.injectMode.isNotEmpty() && Tracker.injectMode != "rf") {
-                    toast("تم تفعيل الحقن الحي — افتح خرائط جوجل لترى موقعك ينتقل لألمانيا!")
+                    toast("تم تفعيل الحقن الثلاثي (${Tracker.injectProvidersCount} مزوّدات) — الموقع ثابت الآن في الخرائط!")
                 }
                 render()
             }
@@ -817,14 +932,15 @@ class MainActivity : AppCompatActivity() {
 
         val metaSb = StringBuilder("${rlm}الطبقات السليمة: ${ir.passedLayers} من ${ir.totalLayers}")
         if (t.injectMode.isNotEmpty()) {
-            val tag = if (t.injectMode == "rf") "محاكاة RF" else "حقن حي نشط"
+            val tag = if (t.injectMode == "rf") "محاكاة RF" else "حقن ثلاثي نشط (${t.injectProvidersCount} مزوّدات)"
             metaSb.append("  •  ⚠ $tag")
         }
         if (ir.realRegionHint.isNotEmpty()) metaSb.append("\n${rlm}★ ${ir.realRegionHint}")
         integrityMeta.text = metaSb.toString()
         integrityText.text = ir.reasons.joinToString("\n") { "${rlm}• ${it}" }
-        auditBtn.text = "سجل الحوادث (${t.securityLog.size})"
-        injectBtn.text = if (t.injectMode.isEmpty()) "حاقن اختبار حي" else "إيقاف الحقن ●"
+        auditBtn.text = "الحوادث (${t.securityLog.size})"
+        injectBtn.text = if (t.injectMode.isEmpty()) "تثبيت وحقن" else "إيقاف الحقن ●"
+        proxyBtn.text = if (t.proxyConfig.isReady) "بروكسي ●" else "بروكسي داخلي"
 
         val gps = t.last[gpsP]
         val net = t.last[netP]
@@ -870,6 +986,7 @@ class MainActivity : AppCompatActivity() {
         skyplot.setSatellites(t.satsList)
 
         val netSb = StringBuilder()
+        netSb.append("${rlm}البروكسي الداخلي: ${t.proxyConfig.summary()}\n")
         if (t.wifiLine.isNotEmpty()) netSb.append("${rlm}الواي فاي: ${t.wifiLine}\n")
         val ip = t.ip
         if (ip != null) {
@@ -889,11 +1006,14 @@ class MainActivity : AppCompatActivity() {
             }
             if (farKm > 50f) {
                 netSb.append("\n${rlm}")
-                netSb.append(if (t.vpn) "التفسير: الفرق طبيعي لأن الـ IP يتبع سيرفر الـ VPN."
-                else "التفسير: لا يوجد VPN، فغالبًا مقر مزود الإنترنت بعيد عنك.")
+                netSb.append(when {
+                    t.proxyConfig.isReady -> "التفسير: الـ IP يمر عبر البروكسي الداخلي الذي ضبطته."
+                    t.vpn -> "التفسير: الفرق طبيعي لأن الـ IP يتبع سيرفر الـ VPN."
+                    else -> "التفسير: لا يوجد VPN، فغالبًا مقر مزود الإنترنت بعيد عنك."
+                })
             }
         } else {
-            netSb.append(if (t.ipError) "${rlm}عنوان IP: تعذّر الجلب (تأكد من الإنترنت)" else "${rlm}عنوان IP: جارٍ الجلب...")
+            netSb.append(if (t.ipError) "${rlm}عنوان IP: تعذّر الجلب (تأكد من الإنترنت أو البروكسي)" else "${rlm}عنوان IP: جارٍ الجلب...")
         }
         netInfo.text = netSb.toString()
 

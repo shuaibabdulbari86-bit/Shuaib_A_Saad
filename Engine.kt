@@ -307,6 +307,7 @@ class IntegrityEngine {
         cells: List<CellRec>,
         ip: IpInfo?,
         vpn: Boolean,
+        proxyActive: Boolean,
         hasAccel: Boolean,
         isMoving: Boolean,
         wifiBssid: String,
@@ -423,12 +424,13 @@ class IntegrityEngine {
 
         if (ip != null && ip.timezone.isNotEmpty()) {
             val localTz = TimeZone.getDefault().id
-            if (vpn) {
-                reasons.add("ملاحظة شبكة — VPN مفعّل (اختلاف موقع الـ IP متوقع)")
+            if (vpn || proxyActive) {
+                val tag = if (proxyActive) "بروكسي داخلي" else "VPN"
+                reasons.add("ملاحظة شبكة — $tag مفعّل (اختلاف موقع الـ IP متوقع)")
             } else if (localTz != ip.timezone) {
                 score -= 10
                 failedLayers++
-                reasons.add("طبقة 9 — اختلاف المنطقة الزمنية للـ IP بدون VPN")
+                reasons.add("طبقة 9 — اختلاف المنطقة الزمنية للـ IP بدون VPN أو بروكسي")
             }
         }
 

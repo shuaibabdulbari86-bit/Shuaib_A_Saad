@@ -77,7 +77,7 @@ class TrackingService : Service(), SensorEventListener {
     private var sharpTurnAt = 0L
     private var lastNotifText = ""
 
-    private var testProviderActive = false
+    private val activeTestProviders = ArrayList<String>()
     private var joyLat = 52.5200
     private var joyLng = 13.4050
     private var teleportStep = 0
@@ -90,6 +90,7 @@ class TrackingService : Service(), SensorEventListener {
         db = Db.get(this)
         prefs = getSharedPreferences("lab", MODE_PRIVATE)
         wifiStore = WifiAnchorStore(prefs)
+        Tracker.proxyConfig = ProxyConfig.load(prefs)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -143,6 +144,7 @@ class TrackingService : Service(), SensorEventListener {
         motion.reset()
         baro.reset()
         integrityEngine.reset()
+        Tracker.proxyConfig = ProxyConfig.load(prefs)
 
         Tracker.last.clear()
         Tracker.filteredFix = null
@@ -160,6 +162,7 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.towerSig = ""
         Tracker.lastError = ""
         Tracker.injectError = ""
+        Tracker.injectProvidersCount = 0
         Tracker.sessionMaxMs = 0f
         Tracker.sessionAscent = 0f
         Tracker.skipped = 0
@@ -242,6 +245,14 @@ class TrackingService : Service(), SensorEventListener {
         handler.post(tick)
     }
 
+    fun refreshIpNow() {
+        lastIpAt = 0L
+        Tracker.ip = null
+        Tracker.ipError = false
+        if (started) refreshIp()
+        Tracker.changed()
+    }
+
     fun syncInjector(): Boolean {
         val mode = Tracker.injectMode
         if (mode != "berlin" && mode != "joystick" && mode != "teleport") {
@@ -250,7 +261,7 @@ class TrackingService : Service(), SensorEventListener {
             refreshNow()
             return true
         }
-        if (!enableTestProvider()) {
+        if (!enableTestProviders()) {
             Tracker.injectMode = ""
             Tracker.changed()
             return false
@@ -266,32 +277,58 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     @Suppress("DEPRECATION")
-    private fun enableTestProvider(): Boolean {
-        if (testProviderActive) return true
+    private fun addOneTestProvider(provider: String): Boolean {
         return try {
-            try { lm.removeTestProvider(LocationManager.GPS_PROVIDER) } catch (_: Exception) { }
+            try { lm.removeTestProvider(provider) } catch (_: Exception) { }
+            val reqNet = provider == LocationManager.NETWORK_PROVIDER
+            val reqSat = provider == LocationManager.GPS_PROVIDER
+            val reqCell = provider == LocationManager.NETWORK_PROVIDER
             if (Build.VERSION.SDK_INT >= 31) {
                 lm.addTestProvider(
-                    LocationManager.GPS_PROVIDER,
-                    false, false, false, false, true, true, true,
+                    provider,
+                    reqNet, reqSat, reqCell, false, true, true, true,
                     ProviderProperties.POWER_USAGE_LOW,
                     ProviderProperties.ACCURACY_FINE
                 )
             } else {
                 lm.addTestProvider(
-                    LocationManager.GPS_PROVIDER,
-                    false, false, false, false, true, true, true,
+                    provider,
+                    reqNet, reqSat, reqCell, false, true, true, true,
                     Criteria.POWER_LOW,
                     Criteria.ACCURACY_FINE
                 )
             }
-            lm.setTestProviderEnabled(LocationManager.GPS_PROVIDER, true)
-            testProviderActive = true
+            lm.setTestProviderEnabled(provider, true)
             true
         } catch (e: SecurityException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun enableTestProviders(): Boolean {
+        if (activeTestProviders.isNotEmpty()) return true
+        val targets = ArrayList<String>()
+        targets.add(LocationManager.GPS_PROVIDER)
+        targets.add(LocationManager.NETWORK_PROVIDER)
+        if (Build.VERSION.SDK_INT >= 31) {
+            targets.add(LocationManager.FUSED_PROVIDER)
+        }
+        return try {
+            for (p in targets) {
+                if (addOneTestProvider(p)) {
+                    activeTestProviders.add(p)
+                }
+            }
+            Tracker.injectProvidersCount = activeTestProviders.size
+            activeTestProviders.isNotEmpty()
+        } catch (e: SecurityException) {
+            stopInjection()
             Tracker.injectError = "NEED_MOCK_PERMISSION"
             false
         } catch (e: Exception) {
+            stopInjection()
             Tracker.injectError = "تعذّر تشغيل الحاقن: ${e.message}"
             false
         }
@@ -299,66 +336,86 @@ class TrackingService : Service(), SensorEventListener {
 
     private fun stopInjection() {
         handler.removeCallbacks(injectTick)
-        if (testProviderActive) {
-            try { lm.setTestProviderEnabled(LocationManager.GPS_PROVIDER, false) } catch (_: Exception) { }
-            try { lm.removeTestProvider(LocationManager.GPS_PROVIDER) } catch (_: Exception) { }
-            testProviderActive = false
+        for (p in activeTestProviders) {
+            try { lm.setTestProviderEnabled(p, false) } catch (_: Exception) { }
+            try { lm.removeTestProvider(p) } catch (_: Exception) { }
         }
+        activeTestProviders.clear()
+        Tracker.injectProvidersCount = 0
+    }
+
+    private fun buildInjectedLocation(provider: String, lat: Double, lng: Double, alt: Double, acc: Float, speed: Float, bearing: Float): Location {
+        val loc = Location(provider)
+        loc.latitude = lat
+        loc.longitude = lng
+        loc.altitude = alt
+        loc.accuracy = acc
+        loc.speed = speed
+        loc.bearing = bearing
+        loc.time = System.currentTimeMillis()
+        loc.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+        if (Build.VERSION.SDK_INT >= 26) {
+            loc.bearingAccuracyDegrees = 3f
+            loc.speedAccuracyMetersPerSecond = 0.3f
+            loc.verticalAccuracyMeters = 2f
+        }
+        return loc
     }
 
     private val injectTick = object : Runnable {
         override fun run() {
-            if (!started || !testProviderActive) return
+            if (!started || activeTestProviders.isEmpty()) return
             val mode = Tracker.injectMode
             if (mode != "berlin" && mode != "joystick" && mode != "teleport") {
                 stopInjection()
                 return
             }
+            val lat: Double
+            val lng: Double
+            val alt: Double
+            val acc: Float
+            val speed: Float
+            val bearing: Float
+            when (mode) {
+                "berlin" -> {
+                    lat = 52.5200 + Random.nextDouble(-0.000004, 0.000004)
+                    lng = 13.4050 + Random.nextDouble(-0.000004, 0.000004)
+                    alt = 34.0
+                    acc = 1.5f
+                    speed = 0f
+                    bearing = 0f
+                }
+                "joystick" -> {
+                    joyLat += 0.000028
+                    joyLng += 0.000033
+                    lat = joyLat
+                    lng = joyLng
+                    alt = 34.5 + Random.nextDouble(-0.3, 0.3)
+                    acc = 1.5f + Random.nextFloat() * 1.2f
+                    speed = 7.8f
+                    bearing = 42f
+                }
+                else -> {
+                    val pts = arrayOf(
+                        Pair(50.1109, 8.6821),
+                        Pair(52.5200, 13.4050),
+                        Pair(48.8566, 2.3522)
+                    )
+                    val p = pts[teleportStep % pts.size]
+                    teleportStep++
+                    lat = p.first
+                    lng = p.second
+                    alt = 50.0
+                    acc = 2.0f
+                    speed = 0f
+                    bearing = 0f
+                }
+            }
             try {
-                val loc = Location(LocationManager.GPS_PROVIDER)
-                when (mode) {
-                    "berlin" -> {
-                        loc.latitude = 52.5200 + Random.nextDouble(-0.00001, 0.00001)
-                        loc.longitude = 13.4050 + Random.nextDouble(-0.00001, 0.00001)
-                        loc.altitude = 34.0
-                        loc.accuracy = 4.5f
-                        loc.speed = 0f
-                        loc.bearing = 0f
-                    }
-                    "joystick" -> {
-                        joyLat += 0.000055
-                        joyLng += 0.000065
-                        loc.latitude = joyLat
-                        loc.longitude = joyLng
-                        loc.altitude = 34.5 + Random.nextDouble(-0.4, 0.4)
-                        loc.accuracy = 4.2f + Random.nextFloat() * 2.4f
-                        loc.speed = 7.8f
-                        loc.bearing = 42f
-                    }
-                    "teleport" -> {
-                        val pts = arrayOf(
-                            Pair(50.1109, 8.6821),
-                            Pair(52.5200, 13.4050),
-                            Pair(48.8566, 2.3522)
-                        )
-                        val p = pts[teleportStep % pts.size]
-                        teleportStep++
-                        loc.latitude = p.first
-                        loc.longitude = p.second
-                        loc.altitude = 50.0
-                        loc.accuracy = 5.0f
-                        loc.speed = 0f
-                        loc.bearing = 0f
-                    }
+                for (p in activeTestProviders) {
+                    val loc = buildInjectedLocation(p, lat, lng, alt, acc, speed, bearing)
+                    lm.setTestProviderLocation(p, loc)
                 }
-                loc.time = System.currentTimeMillis()
-                loc.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
-                if (Build.VERSION.SDK_INT >= 26) {
-                    loc.bearingAccuracyDegrees = 5f
-                    loc.speedAccuracyMetersPerSecond = 0.5f
-                    loc.verticalAccuracyMeters = 4f
-                }
-                lm.setTestProviderLocation(LocationManager.GPS_PROVIDER, loc)
             } catch (e: SecurityException) {
                 Tracker.injectError = "NEED_MOCK_PERMISSION"
                 Tracker.injectMode = ""
@@ -366,7 +423,7 @@ class TrackingService : Service(), SensorEventListener {
                 Tracker.changed()
                 return
             } catch (_: Exception) { }
-            val delay = if (mode == "teleport") 4000L else 1000L
+            val delay = if (mode == "teleport") 4000L else 500L
             handler.postDelayed(this, delay)
         }
     }
@@ -518,6 +575,7 @@ class TrackingService : Service(), SensorEventListener {
                     cells = Tracker.cells,
                     ip = Tracker.ip,
                     vpn = Tracker.vpn,
+                    proxyActive = Tracker.proxyConfig.isReady,
                     hasAccel = Tracker.hasAccel,
                     isMoving = Tracker.isMoving,
                     wifiBssid = Tracker.wifiBssid,
@@ -582,15 +640,10 @@ class TrackingService : Service(), SensorEventListener {
         if (ipLoading) return
         ipLoading = true
         lastIpAt = SystemClock.elapsedRealtime()
+        val cfg = Tracker.proxyConfig
         Thread {
             val r = try {
-                val j = Net.getJson("https://ipinfo.io/json")
-                val loc = j.optString("loc", "").split(",")
-                IpInfo(
-                    j.optString("ip"), j.optString("city"), j.optString("country"), j.optString("org"),
-                    j.optString("timezone"),
-                    loc.getOrNull(0)?.toDoubleOrNull(), loc.getOrNull(1)?.toDoubleOrNull()
-                )
+                ProxyClient.fetchIp(cfg)
             } catch (e: Exception) {
                 null
             }
@@ -625,13 +678,14 @@ class TrackingService : Service(), SensorEventListener {
         Tracker.towerSig = sig
         Tracker.towerPos = null
         Tracker.towerLine = "جارٍ البحث عن موقع البرج..."
+        val cfg = Tracker.proxyConfig
         Thread {
             var msg = ""
             var pos: Triple<Double, Double, Int>? = null
             try {
                 val url = "https://opencellid.org/cell/get?key=${key}&mcc=${reg.mcc}&mnc=${reg.mnc}" +
                     "&lac=${reg.area}&cellid=${reg.id}&format=json"
-                val j = Net.getJson(url)
+                val j = ProxyClient.getJson(url, cfg)
                 if (j.has("lat") && j.has("lon")) {
                     pos = Triple(j.getDouble("lat"), j.getDouble("lon"), j.optInt("range", 0))
                 } else {
