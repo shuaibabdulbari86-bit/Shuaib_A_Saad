@@ -255,7 +255,7 @@ class TrackingService : Service(), SensorEventListener {
 
     fun syncInjector(): Boolean {
         val mode = Tracker.injectMode
-        if (mode != "berlin" && mode != "joystick" && mode != "teleport") {
+        if (mode != "berlin" && mode != "marib" && mode != "joystick" && mode != "teleport") {
             stopInjection()
             Tracker.injectError = ""
             refreshNow()
@@ -366,7 +366,7 @@ class TrackingService : Service(), SensorEventListener {
         override fun run() {
             if (!started || activeTestProviders.isEmpty()) return
             val mode = Tracker.injectMode
-            if (mode != "berlin" && mode != "joystick" && mode != "teleport") {
+            if (mode != "berlin" && mode != "marib" && mode != "joystick" && mode != "teleport") {
                 stopInjection()
                 return
             }
@@ -377,6 +377,14 @@ class TrackingService : Service(), SensorEventListener {
             val speed: Float
             val bearing: Float
             when (mode) {
+                "marib" -> {
+                    lat = 15.4620 + Random.nextDouble(-0.000004, 0.000004)
+                    lng = 45.3258 + Random.nextDouble(-0.000004, 0.000004)
+                    alt = 1105.0
+                    acc = 1.5f
+                    speed = 0f
+                    bearing = 0f
+                }
                 "berlin" -> {
                     lat = 52.5200 + Random.nextDouble(-0.000004, 0.000004)
                     lng = 13.4050 + Random.nextDouble(-0.000004, 0.000004)

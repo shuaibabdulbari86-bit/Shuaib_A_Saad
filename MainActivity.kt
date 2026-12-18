@@ -643,13 +643,39 @@ class MainActivity : AppCompatActivity() {
         enableBox.text = "تفعيل البروكسي الداخلي (لتوجيه IP التطبيق)"
         enableBox.isChecked = cur.enabled
 
+        val fallbackBox = CheckBox(this)
+        fallbackBox.text = "إعادة الاستخدام المباشر عند فشل البروكسي"
+        fallbackBox.isChecked = cur.fallbackDirect
+
+        val simRegions = listOf("بدون محاكاة IP", "مأرب (اليمن — محاكاة)", "عدن (اليمن — محاكاة)", "صنعاء (اليمن — محاكاة)", "برلين (ألمانيا — محاكاة)")
+        val simValues = listOf("", "مأرب، اليمن", "عدن، اليمن", "صنعاء، اليمن", "برلين، ألمانيا")
+        val simSpin = Spinner(this)
+        simSpin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, simRegions)
+        simSpin.setSelection(simValues.indexOf(cur.simulatedRegion).coerceAtLeast(0))
+
+        val countryNames = listOf(
+            "أي دولة متاحة (الأسرع)",
+            "ألمانيا (DE)",
+            "أمريكا (US)",
+            "هولندا (NL)",
+            "بريطانيا (GB)",
+            "فرنسا (FR)",
+            "تركيا (TR)",
+            "السعودية (SA)",
+            "الإمارات (AE)",
+            "اليمن (YE — نادر عام)"
+        )
+        val countryCodes = listOf("all", "DE", "US", "NL", "GB", "FR", "TR", "SA", "AE", "YE")
+        val countrySpin = Spinner(this)
+        countrySpin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, countryNames)
+
         val types = listOf("HTTP", "SOCKS5")
         val typeSpin = Spinner(this)
         typeSpin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, types)
         typeSpin.setSelection(if (cur.type.equals("SOCKS5", ignoreCase = true)) 1 else 0)
 
         val hostEdit = EditText(this)
-        hostEdit.hint = "عنوان الخادم (مثال: 185.10.20.30)"
+        hostEdit.hint = "عنوان الخادم (يُعبّأ تلقائيًا أو يدويًا)"
         hostEdit.setSingleLine()
         hostEdit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         hostEdit.setText(cur.host)
@@ -673,7 +699,7 @@ class MainActivity : AppCompatActivity() {
 
         val testResult = bodyText()
         testResult.setPadding(0, dp(8), 0, dp(4))
-        testResult.text = "يغيّر البروكسي الداخلي عنوان الـ IP داخل التطبيق فورًا بدون VPN."
+        testResult.text = "اضغط «جلب بروكسي شغّال تلقائيًا» للعثور على خادم نشط فورًا دون بحث يدوي."
 
         fun readForm() = ProxyConfig(
             enabled = enableBox.isChecked,
@@ -681,10 +707,70 @@ class MainActivity : AppCompatActivity() {
             host = hostEdit.text.toString().trim(),
             port = portEdit.text.toString().trim().toIntOrNull() ?: 0,
             user = userEdit.text.toString().trim(),
-            pass = passEdit.text.toString()
+            pass = passEdit.text.toString(),
+            fallbackDirect = fallbackBox.isChecked,
+            simulatedRegion = simValues[simSpin.selectedItemPosition]
         )
 
-        val testBtn = smallBtn("اختبار اتصال البروكسي الآن") {
+        val btnLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        btnLp.topMargin = dp(8)
+
+        var autoBtnRef: Button? = null
+        val autoBtn = pillBtn("جلب واختبار بروكسي شغّال تلقائيًا", cAccent()) {
+            val cc = countryCodes[countrySpin.selectedItemPosition]
+            autoBtnRef?.isEnabled = false
+            testResult.text = "جارٍ البحث عن بروكسي شغّال..."
+            val cached = ProxyConfig.loadLastWorking(prefs)
+            val allowDirect = fallbackBox.isChecked
+            Thread {
+                val res = ProxyClient.autoFind(cc, cached, allowDirect) { progress ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) testResult.text = progress
+                    }
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    autoBtnRef?.isEnabled = true
+                    testResult.text = res.message
+                    val foundCfg = res.config
+                    if (foundCfg != null) {
+                        val merged = foundCfg.copy(
+                            fallbackDirect = fallbackBox.isChecked,
+                            simulatedRegion = simValues[simSpin.selectedItemPosition]
+                        )
+                        enableBox.isChecked = true
+                        typeSpin.setSelection(if (merged.type.equals("SOCKS5", ignoreCase = true)) 1 else 0)
+                        hostEdit.setText(merged.host)
+                        portEdit.setText(merged.port.toString())
+                        userEdit.setText("")
+                        passEdit.setText("")
+                        ProxyConfig.save(prefs, merged)
+                        ProxyConfig.saveLastWorking(prefs, merged)
+                        Tracker.proxyConfig = merged
+                        if (res.ipInfo != null) {
+                            Tracker.ip = res.ipInfo
+                            Tracker.ipError = false
+                        } else {
+                            Tracker.service?.refreshIpNow()
+                        }
+                        render()
+                        toast("تم تفعيل البروكسي الشغّال وتحديث الـ IP!")
+                    } else if (res.usedDirectFallback && res.ipInfo != null) {
+                        enableBox.isChecked = false
+                        val directCfg = readForm().copy(enabled = false)
+                        ProxyConfig.save(prefs, directCfg)
+                        Tracker.proxyConfig = directCfg
+                        Tracker.ip = res.ipInfo
+                        Tracker.ipError = false
+                        render()
+                        toast("تعذّر البروكسي؛ تم الرجوع للاتصال المباشر.")
+                    }
+                }
+            }.start()
+        }
+        autoBtnRef = autoBtn
+
+        val testBtn = smallBtn("اختبار البروكسي اليدوي أعلاه") {
             val cfg = readForm()
             testResult.text = "جارٍ اختبار البروكسي..."
             Thread {
@@ -694,20 +780,23 @@ class MainActivity : AppCompatActivity() {
                 }
             }.start()
         }
-        val testLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        testLp.topMargin = dp(8)
 
         box.addView(enableBox)
-        box.addView(label("نوع البروكسي"))
+        box.addView(fallbackBox)
+        box.addView(label("محاكاة موقع/منطقة الشبكة في التقرير (عند غياب بروكسي محلي)"))
+        box.addView(simSpin)
+        box.addView(label("دولة البروكسي للبحث التلقائي"))
+        box.addView(countrySpin)
+        box.addView(autoBtn, btnLp)
+        box.addView(testResult)
+        box.addView(label("أو أدخل بروكسي يدويًا (النوع / الخادم / المنفذ)"))
         box.addView(typeSpin)
-        box.addView(label("الخادم والمنفذ"))
         box.addView(hostEdit)
         box.addView(portEdit)
         box.addView(label("بيانات الدخول (إن وُجدت)"))
         box.addView(userEdit)
         box.addView(passEdit)
-        box.addView(testBtn, testLp)
-        box.addView(testResult)
+        box.addView(testBtn, btnLp)
 
         val scroll = ScrollView(this)
         scroll.addView(box)
@@ -718,12 +807,13 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("حفظ وتطبيق") { _, _ ->
                 val cfg = readForm()
                 ProxyConfig.save(prefs, cfg)
+                if (cfg.isReady) ProxyConfig.saveLastWorking(prefs, cfg)
                 Tracker.proxyConfig = cfg
                 Tracker.service?.refreshIpNow()
                 toast(if (cfg.isReady) "تم تفعيل البروكسي وتحديث الـ IP" else "تم حفظ إعدادات البروكسي")
                 render()
             }
-            .setNegativeButton("إلغاء", null)
+            .setNegativeButton("إغلاق", null)
             .show()
     }
 
@@ -751,23 +841,25 @@ class MainActivity : AppCompatActivity() {
         }
         val modes = arrayOf(
             "إيقاف الحقن (الوضع الحقيقي)",
-            "تمويه كامل بضغطة زر: برلين ثابت + تفعيل البروكسي",
+            "تمويه كامل بضغطة زر: مأرب + تفعيل البروكسي",
+            "تمويه كامل بضغطة زر: برلين + تفعيل البروكسي",
+            "حقن ثلاثي ثابت: مأرب، اليمن (بدون ارتداد)",
             "حقن ثلاثي ثابت: برلين، ألمانيا (بدون ارتداد)",
             "حقن ثلاثي: مسار متحرك Joystick (28 كم/س)",
             "حقن ثلاثي: قفزات Teleport (فرانكفورت ← برلين ← باريس)",
             "محاكاة تشويش لاسلكي (RF Spoofing)"
         )
-        val keys = arrayOf("", "combo", "berlin", "joystick", "teleport", "rf")
+        val keys = arrayOf("", "combo_marib", "combo_berlin", "marib", "berlin", "joystick", "teleport", "rf")
         val current = keys.indexOf(Tracker.injectMode).coerceAtLeast(0)
         AlertDialog.Builder(this)
             .setTitle("مختبر التثبيت والحقن الثلاثي")
             .setSingleChoiceItems(modes, current) { dialog, which ->
                 val picked = keys[which]
-                if (picked == "combo") {
+                if (picked == "combo_berlin" || picked == "combo_marib") {
                     val cfg = ProxyConfig.load(prefs)
                     if (cfg.host.isBlank() || cfg.port !in 1..65535) {
                         dialog.dismiss()
-                        toast("أدخل عنوان البروكسي ومنفذه أولًا من زر «بروكسي داخلي».")
+                        toast("اجلب بروكسي شغّال أولًا من زر «بروكسي داخلي».")
                         showProxyDialog()
                         return@setSingleChoiceItems
                     }
@@ -775,7 +867,7 @@ class MainActivity : AppCompatActivity() {
                     ProxyConfig.save(prefs, enabledCfg)
                     Tracker.proxyConfig = enabledCfg
                     Tracker.service?.refreshIpNow()
-                    Tracker.injectMode = "berlin"
+                    Tracker.injectMode = if (picked == "combo_marib") "marib" else "berlin"
                 } else {
                     Tracker.injectMode = picked
                 }
@@ -784,7 +876,8 @@ class MainActivity : AppCompatActivity() {
                 if (!ok && Tracker.injectError == "NEED_MOCK_PERMISSION") {
                     showMockSetupDialog()
                 } else if (Tracker.injectMode.isNotEmpty() && Tracker.injectMode != "rf") {
-                    toast("تم تفعيل الحقن الثلاثي (${Tracker.injectProvidersCount} مزوّدات) — الموقع ثابت الآن في الخرائط!")
+                    val place = if (Tracker.injectMode == "marib") "مأرب" else "الموقع المختار"
+                    toast("تم تفعيل الحقن الثلاثي على $place (${Tracker.injectProvidersCount} مزوّدات)!")
                 }
                 render()
             }
