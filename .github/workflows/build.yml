@@ -72,8 +72,8 @@ jobs:
                   applicationId = "com.example.locationlab"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 9
-                  versionName = "4.5"
+                  versionCode = 11
+                  versionName = "4.7"
               }
               signingConfigs {
                   getByName("debug") {
@@ -118,7 +118,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.5
-          name: Location Lab v4.5
-          body: "الإصدار 4.5 — الحقن الثلاثي المتزامن (GPS + Network + Fused كل 500ms) لتثبيت الموقع في الخرائط بدون ارتداد، وبروكسي داخلي (HTTP/SOCKS5) مع اختبار فوري وزر تمويه كامل."
+          tag_name: v4.7
+          name: Location Lab v4.7
+          body: "الإصدار 4.7 — جلب واختبار بروكسي شغّال تلقائيًا بالتوازي مع اختيار الدولة، وإضافة إحداثيات مأرب (اليمن) للحقن الثلاثي والتمويه الكامل."
           files: app/build/outputs/apk/debug/app-debug.apk
