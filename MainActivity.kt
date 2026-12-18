@@ -491,6 +491,7 @@ class MainActivity : AppCompatActivity() {
 
         val histActionsCard = card()
         val exportRow = LinearLayout(this)
+        exportRow.addView(smallBtn("تقرير الجلسة") { showSessionReportDialog() }, weighted(6))
         exportRow.addView(smallBtn("تصدير CSV") { csvLauncher.launch("location_history.csv") }, weighted(6))
         exportRow.addView(smallBtn("تصدير GPX") { gpxSession = -1L; gpxLauncher.launch("location_history.gpx") }, weighted(6))
         exportRow.addView(smallBtn("مسح الكل", danger = true) {
@@ -1106,8 +1107,17 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         } else {
-            netSb.append(if (t.ipError) "${rlm}عنوان IP: تعذّر الجلب (تأكد من الإنترنت أو البروكسي)" else "${rlm}عنوان IP: جارٍ الجلب...")
+            val reason = t.ipErrorReason.ifBlank { ProxyClient.lastFailureReason.ifBlank { "تأكد من الإنترنت أو البروكسي" } }
+            netSb.append(
+                if (t.ipError) "${rlm}عنوان IP: لا يوجد الآن ($reason)"
+                else "${rlm}عنوان IP: جارٍ الجلب..."
+            )
         }
+        val sim = t.proxyConfig.simulatedRegion.trim()
+        if (sim.isNotBlank()) {
+            netSb.append("\n${rlm}محاكاة الشبكة في التقرير: $sim (للاختبار فقط — لا يغيّر IP الإنترنت)")
+        }
+        netSb.append("\n${rlm}ملاحظة: الـ IP يحدد بوابة المزود (مثل عدن/صنعاء) ولا يظهر كـ «مأرب»؛ الحقن الثلاثي يضبط المستشعرات فقط.")
         netInfo.text = netSb.toString()
 
         val cellSb = StringBuilder()
@@ -1578,4 +1588,86 @@ else {
 </script></body></html>
 """
     }
+
+    private fun showSessionReportDialog() {
+        val t = Tracker
+        val snap = TrackerSnapshot(
+            sessionId = t.sessionId,
+            points = t.points,
+            durationSec = t.elapsedSec,
+            networkType = t.networkType,
+            vpn = t.vpn,
+            injectMode = t.injectMode,
+            injectActive = t.injectActive,
+            stealthAttacker = t.stealthAttacker,
+            injectError = t.injectError,
+            gps = t.gps,
+            net = t.net,
+            kalman = t.kalman,
+            gapMeters = if (t.gps != null && t.net != null) t.gps!!.distTo(t.net!!).toDouble() else null,
+            ip = t.ip,
+            ipError = t.ipError,
+            ipErrorReason = t.ipErrorReason,
+            ipLastUpdatedAt = t.ipLastUpdatedAt,
+            proxyConfig = t.proxyConfig,
+            wifiSsid = t.wifiSsid,
+            wifiBssid = t.wifiBssid,
+            cellsCount = t.cells.size,
+            satsVisible = t.satsVisible,
+            healthyLayers = t.healthyLayers,
+            shieldScore = t.shieldScore,
+            baseline = t.baselineSummary,
+            diffs = t.sessionDiffs.toList()
+        )
+        var redact = true
+        var asJson = false
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        val redactCb = CheckBox(this).apply {
+            text = "إخفاء الحساسات (BSSID / IP / الأبراج)"
+            isChecked = true
+        }
+        val jsonCb = CheckBox(this).apply {
+            text = "صيغة JSON مختصرة (بدل الملخص النصي)"
+            isChecked = false
+        }
+        val outEdit = EditText(this).apply {
+            setText(TelemetryReporter.buildTextSummary(snap, redact = true))
+            textSize = 12f
+            minLines = 8
+        }
+        fun refreshText() {
+            redact = redactCb.isChecked
+            asJson = jsonCb.isChecked
+            outEdit.setText(
+                if (asJson) TelemetryReporter.buildJson(snap, redact)
+                else TelemetryReporter.buildTextSummary(snap, redact)
+            )
+        }
+        redactCb.setOnCheckedChangeListener { _, _ -> refreshText() }
+        jsonCb.setOnCheckedChangeListener { _, _ -> refreshText() }
+        box.addView(redactCb)
+        box.addView(jsonCb)
+        box.addView(outEdit)
+        AlertDialog.Builder(this)
+            .setTitle("تقرير الجلسة المضغوط (v4.8)")
+            .setView(box)
+            .setPositiveButton("نسخ") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("LocationLabReport", outEdit.text.toString()))
+                toast("تم نسخ التقرير")
+            }
+            .setNeutralButton("مشاركة") { _, _ ->
+                val i = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, outEdit.text.toString())
+                }
+                startActivity(Intent.createChooser(i, "مشاركة تقرير الجلسة"))
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
 }

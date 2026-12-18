@@ -650,14 +650,31 @@ class TrackingService : Service(), SensorEventListener {
         lastIpAt = SystemClock.elapsedRealtime()
         val cfg = Tracker.proxyConfig
         Thread {
+            var errReason = ""
             val r = try {
                 ProxyClient.fetchIp(cfg)
             } catch (e: Exception) {
+                errReason = ProxyClient.lastFailureReason.ifBlank {
+                    ProxyClient.classifyError(e.message ?: "fetch_failed")
+                }
                 null
             }
             handler.post {
                 ipLoading = false
-                if (r != null) { Tracker.ip = r; Tracker.ipError = false } else Tracker.ipError = true
+                if (r != null) {
+                    val prevIp = Tracker.ip?.ip.orEmpty()
+                    Tracker.ip = r
+                    Tracker.ipError = false
+                    Tracker.ipErrorReason = ""
+                    Tracker.ipLastUpdatedAt = System.currentTimeMillis()
+                    if (prevIp.isNotBlank() && prevIp != r.ip) {
+                        Tracker.recordDiff("ip:${prevIp.takeLast(4)}->${r.ip.takeLast(4)}(${r.country})")
+                    }
+                } else {
+                    Tracker.ipError = true
+                    Tracker.ipErrorReason = errReason.ifBlank { "Timeout/Network" }
+                    Tracker.recordDiff("ip_err:${Tracker.ipErrorReason.take(24)}")
+                }
                 Tracker.changed()
             }
         }.start()
