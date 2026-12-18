@@ -72,8 +72,8 @@ jobs:
                   applicationId = "com.example.locationlab"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 11
-                  versionName = "4.7"
+                  versionCode = 12
+                  versionName = "4.8"
               }
               signingConfigs {
                   getByName("debug") {
@@ -118,7 +118,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.7
-          name: Location Lab v4.7
-          body: "الإصدار 4.7 — جلب واختبار بروكسي شغّال تلقائيًا بالتوازي مع اختيار الدولة، وإضافة إحداثيات مأرب (اليمن) للحقن الثلاثي والتمويه الكامل."
+          tag_name: v4.8
+          name: Location Lab v4.8
+          body: "الإصدار 4.8 — جلب واختبار بروكسي شغّال تلقائيًا بالتوازي مع اختيار الدولة، وإضافة إحداثيات مأرب (اليمن) للحقن الثلاثي والتمويه الكامل."
           files: app/build/outputs/apk/debug/app-debug.apk
