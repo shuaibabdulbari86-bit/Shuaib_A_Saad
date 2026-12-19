@@ -668,12 +668,12 @@ class TrackingService : Service(), SensorEventListener {
                     Tracker.ipErrorReason = ""
                     Tracker.ipLastUpdatedAt = System.currentTimeMillis()
                     if (prevIp.isNotBlank() && prevIp != r.ip) {
-                        Tracker.recordDiff("ip:${prevIp.takeLast(4)}->${r.ip.takeLast(4)}(${r.country})")
+                        SessionTelemetryStore.recordDiff("ip:${prevIp.takeLast(4)}->${r.ip.takeLast(4)}(${r.country})")
                     }
                 } else {
                     Tracker.ipError = true
                     Tracker.ipErrorReason = errReason.ifBlank { "Timeout/Network" }
-                    Tracker.recordDiff("ip_err:${Tracker.ipErrorReason.take(24)}")
+                    SessionTelemetryStore.recordDiff("ip_err:${Tracker.ipErrorReason.take(24)}")
                 }
                 Tracker.changed()
             }

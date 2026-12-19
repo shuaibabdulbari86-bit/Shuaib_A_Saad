@@ -133,3 +133,21 @@ data class TrackerSnapshot(
     val baseline: String,
     val diffs: List<String>
 )
+
+
+object SessionTelemetryStore {
+    @Volatile var networkType: String = "Unknown"
+    @Volatile var baselineSummary: String = ""
+    private val diffs = ArrayList<String>()
+
+    @Synchronized
+    fun recordDiff(entry: String) {
+        if (entry.isBlank()) return
+        if (diffs.lastOrNull() == entry) return
+        diffs.add(entry)
+        if (diffs.size > 40) diffs.removeAt(0)
+    }
+
+    @Synchronized
+    fun snapshotDiffs(): List<String> = diffs.toList()
+}

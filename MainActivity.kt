@@ -1145,7 +1145,7 @@ class MainActivity : AppCompatActivity() {
         Thread {
             val rows = db.all(-1L)
             val sessions = summarize(rows)
-            val accs = rows.mapNotNull { it.gpsAcc }
+            val accs = rows.mapNotNull { it.lastAcc }
             val total = sessions.sumOf { it.dist.toDouble() }.toFloat()
             val sb = StringBuilder()
             if (rows.isEmpty()) {
@@ -1249,8 +1249,8 @@ class MainActivity : AppCompatActivity() {
             }
             val altPts = downsamplePoints(altRawPts, 800)
 
-            val accRows = rows.filter { it.isGps && it.gpsAcc != null }
-            val accRawPts = accRows.map { ChartPoint(it.ts, it.gpsAcc!!) }
+            val accRows = rows.filter { it.isGps && it.lastAcc != null }
+            val accRawPts = accRows.map { ChartPoint(it.ts, it.lastAcc!!) }
             val accPts = downsamplePoints(accRawPts, 800)
 
             val sb = StringBuilder()
@@ -1592,32 +1592,32 @@ else {
     private fun showSessionReportDialog() {
         val t = Tracker
         val snap = TrackerSnapshot(
-            sessionId = t.sessionId,
-            points = t.points,
-            durationSec = t.elapsedSec,
-            networkType = t.networkType,
+            sessionId = t.session,
+            points = t.sessionPoints,
+            durationSec = if (t.sessionStart > 0L) ((System.currentTimeMillis() - t.sessionStart) / 1000L) else 0L,
+            networkType = SessionTelemetryStore.networkType,
             vpn = t.vpn,
             injectMode = t.injectMode,
-            injectActive = t.injectActive,
-            stealthAttacker = t.stealthAttacker,
+            injectActive = t.injectMode.isNotBlank(),
+            stealthAttacker = t.ignoreMockForTest,
             injectError = t.injectError,
-            gps = t.gps,
-            net = t.net,
-            kalman = t.kalman,
-            gapMeters = if (t.gps != null && t.net != null) t.gps!!.distTo(t.net!!).toDouble() else null,
+            gps = t.last,
+            net = t.last,
+            kalman = t.filteredFix,
+            gapMeters = if (t.last != null && t.last != null) t.last!!.distTo(t.last!!).toDouble() else null,
             ip = t.ip,
             ipError = t.ipError,
             ipErrorReason = t.ipErrorReason,
             ipLastUpdatedAt = t.ipLastUpdatedAt,
             proxyConfig = t.proxyConfig,
-            wifiSsid = t.wifiSsid,
+            wifiSsid = t.wifiLine,
             wifiBssid = t.wifiBssid,
             cellsCount = t.cells.size,
             satsVisible = t.satsVisible,
-            healthyLayers = t.healthyLayers,
-            shieldScore = t.shieldScore,
-            baseline = t.baselineSummary,
-            diffs = t.sessionDiffs.toList()
+            healthyLayers = (t.integrity / 10).coerceIn(0, 10),
+            shieldScore = t.integrity,
+            baseline = SessionTelemetryStore.baselineSummary,
+            diffs = SessionTelemetryStore.snapshotDiffs().toList()
         )
         var redact = true
         var asJson = false
